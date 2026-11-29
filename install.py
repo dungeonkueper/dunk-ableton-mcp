@@ -1017,12 +1017,7 @@ class Installer:
         return 0
 
     def configure_claude_desktop(self) -> int:
-        if sys.platform == "darwin":
-            cfg = Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
-        elif IS_WINDOWS:
-            cfg = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))) / "Claude" / "claude_desktop_config.json"
-        else:
-            cfg = Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
+        cfg = claude_desktop_config_path(self.args.claude_config)
         data: Dict = {}
         if cfg.is_file():
             try:
@@ -1056,6 +1051,30 @@ class Installer:
         return 0
 
 
+def claude_desktop_config_path(override: Optional[str] = None) -> Path:
+    """Where Claude Desktop reads its config.
+
+    On Windows the Microsoft Store (MSIX) build does not read %APPDATA%\\Claude
+    but its package folder %LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude.
+    That one wins when it exists.
+    """
+    name = "claude_desktop_config.json"
+    if override:
+        return Path(override).expanduser()
+    home = Path.home()
+    if sys.platform == "darwin":
+        return home / "Library" / "Application Support" / "Claude" / name
+    if IS_WINDOWS:
+        local = Path(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local")))
+        packages = sorted((local / "Packages").glob("Claude_*")) if (local / "Packages").is_dir() else []
+        for pkg in packages:
+            roaming = pkg / "LocalCache" / "Roaming"
+            if roaming.is_dir():
+                return roaming / "Claude" / name
+        return Path(os.environ.get("APPDATA", str(home / "AppData" / "Roaming"))) / "Claude" / name
+    return home / ".config" / "Claude" / name
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Install and switch dunk-ableton-mcp versions (shows a plan, asks before changing anything).",
@@ -1073,6 +1092,8 @@ def build_parser() -> argparse.ArgumentParser:
     action.add_argument("--configure-claude-desktop", action="store_true",
                         help="point Claude Desktop's AbletonMCP server at the active version")
     action.add_argument("--print-config", action="store_true", help="print MCP client config snippets")
+    p.add_argument("--claude-config", metavar="FILE",
+                   help="claude_desktop_config.json to edit (default: detected, incl. Microsoft Store install)")
     p.add_argument("--dry-run", action="store_true", help="show the plan only")
     p.add_argument("-y", "--yes", action="store_true", help="do not ask for confirmation")
     p.add_argument("--repo", help=f"git URL or path (default: {DEFAULT_REPO})")

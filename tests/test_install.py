@@ -365,3 +365,15 @@ def test_non_cp1252_bytes_in_repo_files(env, monkeypatch):
     monkeypatch.setattr(inst.subprocess, "run", cp1252_run)
     assert env.run("--ref", "main") == 0
     assert script_version(env) == "1.8.0"
+
+
+def test_claude_config_path_prefers_microsoft_store_install(tmp_path, monkeypatch):
+    monkeypatch.setattr(inst, "IS_WINDOWS", True)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    assert inst.claude_desktop_config_path() == tmp_path / "Roaming" / "Claude" / "claude_desktop_config.json"
+    store = tmp_path / "Local" / "Packages" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Roaming"
+    store.mkdir(parents=True)
+    assert inst.claude_desktop_config_path() == store / "Claude" / "claude_desktop_config.json"
+    assert inst.claude_desktop_config_path(str(tmp_path / "x.json")) == tmp_path / "x.json"
