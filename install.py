@@ -1017,7 +1017,7 @@ class Installer:
         return 0
 
     def configure_claude_desktop(self) -> int:
-        cfg = claude_desktop_config_path(self.args.claude_config)
+        cfg = choose_claude_config(self.args.claude_config, interactive=not self.args.yes)
         data: Dict = {}
         if cfg.is_file():
             try:
@@ -1051,28 +1051,83 @@ class Installer:
         return 0
 
 
-def claude_desktop_config_path(override: Optional[str] = None) -> Path:
-    """Where Claude Desktop reads its config.
+CLAUDE_CONFIG = "claude_desktop_config.json"
 
-    On Windows the Microsoft Store (MSIX) build does not read %APPDATA%\\Claude
-    but its package folder %LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude.
-    That one wins when it exists.
+
+def claude_desktop_config_candidates() -> List[Path]:
+    """Existing Claude Desktop config files, newest first.
+
+    Windows installs differ (classic installer: %APPDATA%\\Claude; Microsoft
+    Store/MSIX builds: a Claude_<id> folder under %LOCALAPPDATA% or under
+    %LOCALAPPDATA%\\Packages), so all known places are searched instead of
+    guessing one.
     """
-    name = "claude_desktop_config.json"
-    if override:
-        return Path(override).expanduser()
+    home = Path.home()
+    found: List[Path] = []
+    if sys.platform == "darwin":
+        found.append(home / "Library" / "Application Support" / "Claude" / CLAUDE_CONFIG)
+    elif IS_WINDOWS:
+        roaming = Path(os.environ.get("APPDATA", str(home / "AppData" / "Roaming")))
+        local = Path(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local")))
+        found.append(roaming / "Claude" / CLAUDE_CONFIG)
+        for base in (local, local / "Packages"):
+            if not base.is_dir():
+                continue
+            for app_dir in base.glob("Claude_*"):
+                found.extend(_find_file(app_dir, CLAUDE_CONFIG, max_depth=5))
+    else:
+        found.append(home / ".config" / "Claude" / CLAUDE_CONFIG)
+    seen, out = set(), []
+    for f in found:
+        key = os.path.normcase(str(f))
+        if f.is_file() and key not in seen:
+            seen.add(key)
+            out.append(f)
+    return sorted(out, key=lambda f: f.stat().st_mtime, reverse=True)
+
+
+def _find_file(root: Path, name: str, max_depth: int) -> List[Path]:
+    hits: List[Path] = []
+    root_depth = len(root.parts)
+    for dirpath, dirnames, filenames in os.walk(str(root)):
+        if len(Path(dirpath).parts) - root_depth >= max_depth:
+            dirnames[:] = []
+        if name in filenames:
+            hits.append(Path(dirpath) / name)
+    return hits
+
+
+def default_claude_config() -> Path:
     home = Path.home()
     if sys.platform == "darwin":
-        return home / "Library" / "Application Support" / "Claude" / name
+        return home / "Library" / "Application Support" / "Claude" / CLAUDE_CONFIG
     if IS_WINDOWS:
-        local = Path(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local")))
-        packages = sorted((local / "Packages").glob("Claude_*")) if (local / "Packages").is_dir() else []
-        for pkg in packages:
-            roaming = pkg / "LocalCache" / "Roaming"
-            if roaming.is_dir():
-                return roaming / "Claude" / name
-        return Path(os.environ.get("APPDATA", str(home / "AppData" / "Roaming"))) / "Claude" / name
-    return home / ".config" / "Claude" / name
+        return Path(os.environ.get("APPDATA", str(home / "AppData" / "Roaming"))) / "Claude" / CLAUDE_CONFIG
+    return home / ".config" / "Claude" / CLAUDE_CONFIG
+
+
+def choose_claude_config(override: Optional[str], interactive: bool) -> Path:
+    if override:
+        return Path(override).expanduser()
+    found = claude_desktop_config_candidates()
+    if not found:
+        return default_claude_config()
+    if len(found) == 1:
+        return found[0]
+    print("Several Claude Desktop config files exist (newest first):")
+    for i, f in enumerate(found, 1):
+        stamp = _dt.datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+        print(f"  {i}. {f}  (changed {stamp})")
+    print("The right one is the file Claude opens under Settings -> Developer -> Edit Config.")
+    if not interactive or not sys.stdin.isatty():
+        raise InstallError("Pass the right one with --claude-config FILE.")
+    try:
+        answer = input(f"Which one? [1-{len(found)}, Enter = 1] ").strip() or "1"
+    except EOFError:
+        answer = ""
+    if not answer.isdigit() or not 1 <= int(answer) <= len(found):
+        raise InstallError("No valid choice; nothing was changed.")
+    return found[int(answer) - 1]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1093,7 +1148,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="point Claude Desktop's AbletonMCP server at the active version")
     action.add_argument("--print-config", action="store_true", help="print MCP client config snippets")
     p.add_argument("--claude-config", metavar="FILE",
-                   help="claude_desktop_config.json to edit (default: detected, incl. Microsoft Store install)")
+                   help="claude_desktop_config.json to edit (default: search all known places, ask if several)")
     p.add_argument("--dry-run", action="store_true", help="show the plan only")
     p.add_argument("-y", "--yes", action="store_true", help="do not ask for confirmation")
     p.add_argument("--repo", help=f"git URL or path (default: {DEFAULT_REPO})")

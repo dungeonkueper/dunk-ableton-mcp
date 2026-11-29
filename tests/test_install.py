@@ -367,13 +367,23 @@ def test_non_cp1252_bytes_in_repo_files(env, monkeypatch):
     assert script_version(env) == "1.8.0"
 
 
-def test_claude_config_path_prefers_microsoft_store_install(tmp_path, monkeypatch):
+def test_claude_config_is_searched_not_guessed(tmp_path, monkeypatch):
     monkeypatch.setattr(inst, "IS_WINDOWS", True)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
-    assert inst.claude_desktop_config_path() == tmp_path / "Roaming" / "Claude" / "claude_desktop_config.json"
-    store = tmp_path / "Local" / "Packages" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Roaming"
+    # nothing yet: classic location is the default
+    assert inst.choose_claude_config(None, True) == tmp_path / "Roaming" / "Claude" / "claude_desktop_config.json"
+    # one Store-style file directly under %LOCALAPPDATA%\Claude_<id> (no Packages)
+    store = tmp_path / "Local" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Roaming" / "Claude"
     store.mkdir(parents=True)
-    assert inst.claude_desktop_config_path() == store / "Claude" / "claude_desktop_config.json"
-    assert inst.claude_desktop_config_path(str(tmp_path / "x.json")) == tmp_path / "x.json"
+    (store / "claude_desktop_config.json").write_text("{}")
+    assert inst.choose_claude_config(None, True) == store / "claude_desktop_config.json"
+    # a second one under Packages: must not guess
+    pkg = tmp_path / "Local" / "Packages" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Roaming" / "Claude"
+    pkg.mkdir(parents=True)
+    (pkg / "claude_desktop_config.json").write_text("{}")
+    assert len(inst.claude_desktop_config_candidates()) == 2
+    with pytest.raises(inst.InstallError):
+        inst.choose_claude_config(None, False)
+    assert inst.choose_claude_config(str(tmp_path / "x.json"), False) == tmp_path / "x.json"
