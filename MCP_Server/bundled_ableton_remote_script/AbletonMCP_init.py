@@ -41,7 +41,7 @@ EXPECTED_COMMAND_ERRORS = (ValueError, IndexError)
 
 # Bumped whenever the TCP command surface changes; the MCP server compares
 # this to EXPECTED_REMOTE_SCRIPT_VERSION.
-SCRIPT_VERSION = "2.0.0+dunk.1"
+SCRIPT_VERSION = "2.0.0+dunk.2"
 PROTOCOL_VERSION = 1
 
 # 2.0 commands: name -> (handler method, modifies Live). They run through the
@@ -693,6 +693,37 @@ def match_scale_name(value, known):
 def scale_note_names(root_note, intervals):
     """Pitch-class names of a scale, e.g. (9, [0,2,3,...]) -> A B C ..."""
     return [NOTE_NAMES[(int(root_note) + int(i)) % 12] for i in intervals]
+
+
+def envelope_points_in_parameter_units(envelope, times, end):
+    """Breakpoint values in the parameter's own units.
+
+    Live 13 returns AutomationEvent.value in internal units (Hz for a filter
+    frequency, linear gain for volume) instead of the 0..1 / min..max units
+    that set_clip_automation and value_at_time use. So only the event times
+    are taken from events_in_range and each value is read with value_at_time.
+    Two events at the same time are a jump: the first gets the value just
+    before it, the second the value just after. Live's own guard points (the
+    value before the clip start and after the clip end) are dropped.
+    """
+    eps = 1e-4
+    out = []
+    n = len(times)
+    for i, t in enumerate(times):
+        first_of_jump = i + 1 < n and abs(times[i + 1] - t) < 1e-9
+        second_of_jump = i > 0 and abs(times[i - 1] - t) < 1e-9
+        if first_of_jump and not second_of_jump:
+            if t <= eps:
+                continue  # value before the clip start
+            at = t - eps
+        elif second_of_jump:
+            if t >= end - eps:
+                continue  # value after the clip end
+            at = t + eps
+        else:
+            at = t
+        out.append((t, float(envelope.value_at_time(at))))
+    return out
 
 
 def compress_envelope_events(events):
@@ -2576,12 +2607,17 @@ class AbletonMCP(ControlSurface):
                 envelope.insert_step(t, dur, v)
 
             check = []
-            for point in points:
-                t = float(point["time"])
+            times = [float(point["time"]) for point in points]
+            for i, t in enumerate(times):
                 if t < float(clip.length):
+                    # Read just after the point (just before it when the next
+                    # point jumps at the same time): exactly at a step edge
+                    # Live reports the old value.
+                    jump_follows = i + 1 < len(times) and abs(times[i + 1] - t) < 1e-9
+                    at = t - 1e-4 if (jump_follows and t > 1e-4) else t + 1e-4
                     try:
                         check.append({"time": t,
-                                      "value": float(envelope.value_at_time(t))})
+                                      "value": float(envelope.value_at_time(at))})
                     except Exception:
                         pass
             return {
@@ -3366,7 +3402,15 @@ class AbletonMCP(ControlSurface):
         elif action == "duplicate_slot":
             if params.get("clip_location", "session") != "session":
                 raise ValueError("duplicate_slot works on Session clips only")
-            new_index = track.duplicate_clip_slot(params.get("clip_index"))
+            index = params.get("clip_index")
+            slots = list(track.clip_slots)
+            below = index + 1
+            if below < len(slots) and slots[below].has_clip:
+                raise ValueError(
+                    "Slot %d below already holds clip '%s'; Live would overwrite it. "
+                    "Use edit_structure duplicate_clip with an empty destination slot."
+                    % (below, str(slots[below].clip.name)))
+            new_index = track.duplicate_clip_slot(index)
             result["new_clip_index"] = int(new_index)
         else:
             raise ValueError("action must be one of quantize, crop, duplicate_loop, "
@@ -3458,7 +3502,8 @@ class AbletonMCP(ControlSurface):
         if hasattr(envelope, "events_in_range"):
             try:
                 raw = envelope.events_in_range(0.0, end)
-                events = [(float(e.time), float(e.value)) for e in raw]
+                times = [float(e.time) for e in raw]
+                events = envelope_points_in_parameter_units(envelope, times, end)
             except Exception:
                 events = None
         if events is not None:
@@ -3673,17 +3718,22 @@ class AbletonMCP(ControlSurface):
             raise ValueError("Nothing to change")
         for attr, value in plan:
             setattr(song, attr, value)
-        state = self._transport_state()
-        warnings = []
-        for attr, value in plan:
-            actual = state.get(attr)
-            if isinstance(value, float) and actual is not None and abs(actual - value) > 1e-6:
-                warnings.append(
-                    "%s is %s, not %s: Live does not place the loop beyond the "
-                    "song end (song_length %s). Add clips further out or use a "
-                    "shorter loop." % (attr, actual, value, state.get("song_length")))
-        return {"changed": [a for a, _ in plan], "state": state,
-                "warnings": warnings}
+
+        def report():
+            # Live applies transport writes on its next tick; reading them
+            # back right away returns the old values.
+            state = self._transport_state()
+            warnings = []
+            for attr, value in plan:
+                actual = state.get(attr)
+                if isinstance(value, float) and actual is not None and abs(actual - value) > 1e-6:
+                    warnings.append(
+                        "%s is %s, not %s: Live does not place the loop beyond the "
+                        "song end (song_length %s). Add clips further out or use a "
+                        "shorter loop." % (attr, actual, value, state.get("song_length")))
+            return {"changed": [a for a, _ in plan], "state": state,
+                    "warnings": warnings}
+        return DeferredOperation(report, max_ticks=4)
 
     def _transport_action(self, params):
         song = self._song
@@ -3715,9 +3765,11 @@ class AbletonMCP(ControlSurface):
                              "capture_midi, re_enable_automation (stop_all_clips is "
                              "its own tool); got %s"
                              % _short_repr(action))
-        return {"action": action,
-                "current_song_time": self._safe_attr(song, "current_song_time", float),
-                "is_playing": self._safe_attr(song, "is_playing", bool)}
+        # Read the playhead on the next tick, after Live has applied the jump.
+        return DeferredOperation(lambda: {
+            "action": action,
+            "current_song_time": self._safe_attr(song, "current_song_time", float),
+            "is_playing": self._safe_attr(song, "is_playing", bool)}, max_ticks=4)
 
     def _undo(self, params=None):
         if not self._song.can_undo:

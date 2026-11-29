@@ -314,7 +314,7 @@ The system uses a simple JSON-based protocol over TCP sockets:
 
 ### Fork changelog (dungeonkueper/dunk-ableton-mcp)
 
-**Remote Script 2.0.0+dunk.1** (based on upstream 1.9.0 + 1.9.0+dunk.1; update the Remote Script together with the server; Live 12 recommended)
+**Remote Script 2.0.0+dunk.2** (based on upstream 1.9.0 + 1.9.0+dunk.1; update the Remote Script together with the server; Live 12 recommended)
 
 Upstream already covers mixer (`set_track_mixer`, incl. sends), transport and song settings (`get_transport`, `set_song_settings`, `stop_all_clips`, `jump_to_cue`), track/scene create/duplicate/delete/rename (`edit_structure`) and an undo step per command. 2.0 adds only what upstream lacks; all 2.0 commands go through upstream's main-thread queue, undo step and safety policy.
 

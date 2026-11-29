@@ -343,7 +343,7 @@ def test_v2_does_not_shadow_upstream_commands(rs):
 
 
 def test_version_is_2(rs):
-    assert rs.SCRIPT_VERSION == "2.0.0+dunk.1"
+    assert rs.SCRIPT_VERSION == "2.0.0+dunk.2"
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -493,6 +493,17 @@ def test_edit_clip_actions(live):
     assert dup["new_clip_index"] == 1
 
 
+def test_edit_clip_duplicate_slot_refuses_to_overwrite(live):
+    # Live's duplicate_clip_slot overwrites an occupied slot below (seen on
+    # Live 13 beta): the tool must refuse instead of losing that clip.
+    slots = live._song.tracks[0].clip_slots
+    slots[1].clip = FakeClip("Keep me")
+    with pytest.raises(ValueError) as exc:
+        live._edit_clip({"track_index": 0, "clip_index": 0, "action": "duplicate_slot"})
+    assert "Keep me" in str(exc.value)
+    assert slots[1].clip.name == "Keep me"
+
+
 @pytest.mark.parametrize("params", [
     {"action": "explode"},
     {"action": "quantize", "grid": "1/7"},
@@ -587,6 +598,42 @@ def test_get_clip_automation_single_parameter_with_samples(live):
     assert [s["value"] for s in env["samples"]] == [0.1, 0.5, 0.9, 0.9, 0.9]
 
 
+class InternalUnitsEnvelope(FakeEnvelope):
+    """Live 13: events_in_range reports internal units (here Hz), while
+    value_at_time uses parameter units. Live also adds guard points with the
+    parameter's own value before the clip start and after its end."""
+    def __init__(self, parameter, events, hz, default):
+        FakeEnvelope.__init__(self, parameter, events)
+        self.hz = hz
+        self.default = default
+
+    def events_in_range(self, a, b):
+        first, last = self.events[0][0], self.events[-1][0]
+        raw = [FakeEvent(first, 9999.0)]
+        raw += [FakeEvent(t, self.hz(v)) for t, v in self.events if a <= t <= b]
+        raw.append(FakeEvent(last, 9999.0))
+        return raw
+
+    def value_at_time(self, t):
+        if t < self.events[0][0] + 1e-9 or t > self.events[-1][0]:
+            return self.default
+        return FakeEnvelope.value_at_time(self, t)
+
+
+def test_get_clip_automation_reports_parameter_units_on_live13(live):
+    track = live._song.tracks[0]
+    track.devices = [FakeDevice("Auto Filter")]
+    clip = track.clip_slots[0].clip
+    freq = track.devices[0].parameters[1]
+    clip.envelopes = [InternalUnitsEnvelope(
+        freq, [(0, 0.0), (2, 0.0), (2, 0.5), (4, 0.5)],
+        hz=lambda v: 20.0 + v * 20000.0, default=0.9)]
+    env = live._get_clip_automation({"track_index": 0, "clip_index": 0})["envelopes"][0]
+    values = [p["value"] for p in env["points"]]
+    assert values == [0.0, 0.0, 0.5, 0.5]
+    assert all(0.0 <= v <= 1.0 for v in values)
+
+
 def test_get_clip_automation_without_envelope(live):
     _clip_with_envelopes(live)
     result = live._get_clip_automation({
@@ -664,9 +711,9 @@ def test_set_scale_rejects_unknown_scale_without_writing(live, fake_live_module)
 # ------------------------------------------------------------ transport
 
 def test_set_transport_sets_values(live):
-    result = live._set_transport({"loop": True, "loop_start": 8.0,
-                                  "loop_length": 16.0, "punch_in": True,
-                                  "clip_trigger_quantization": 4})
+    result = _settle(live._set_transport({"loop": True, "loop_start": 8.0,
+                                          "loop_length": 16.0, "punch_in": True,
+                                          "clip_trigger_quantization": 4}))
     assert result["warnings"] == []
     assert live._song.loop is True and live._song.punch_in is True
     assert live._song.clip_trigger_quantization == 4
@@ -679,7 +726,7 @@ def test_set_transport_points_to_set_song_settings(live):
 
 
 def test_set_transport_warns_at_song_length_wall(live):
-    result = live._set_transport({"loop_start": 56.0, "loop_length": 32.0})
+    result = _settle(live._set_transport({"loop_start": 56.0, "loop_length": 32.0}))
     assert live._song.loop_length == 8.0
     assert "loop_length" in result["warnings"][0]
 
@@ -692,9 +739,16 @@ def test_set_transport_rejects(live, params):
         live._set_transport(params)
 
 
+def _settle(result):
+    """Run a DeferredOperation's tick step, as Live's display callback would."""
+    while hasattr(result, "poll"):
+        result = result.poll()
+    return result
+
+
 def test_transport_actions(live):
-    assert live._transport_action({"action": "jump_to_next_cue"})["current_song_time"] == 16.0
-    assert live._transport_action({"action": "jump_by", "beats": -4})["current_song_time"] == 12.0
+    assert _settle(live._transport_action({"action": "jump_to_next_cue"}))["current_song_time"] == 16.0
+    assert _settle(live._transport_action({"action": "jump_by", "beats": -4}))["current_song_time"] == 12.0
     with pytest.raises(ValueError):
         live._transport_action({"action": "jump_to_prev_cue"})
     with pytest.raises(ValueError):

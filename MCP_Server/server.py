@@ -1152,7 +1152,8 @@ def edit_clip(
     - "duplicate_region": Copy notes from region_start for region_length
       beats to destination_time (MIDI only; pitch -1 = all notes, else only
       that pitch; transposition in semitones)
-    - "duplicate_slot": Copy the Session clip into the next free slot below
+    - "duplicate_slot": Copy the Session clip into the slot directly below;
+      refused when that slot already holds a clip (Live would overwrite it)
 
     Parameters:
     - track_index, clip_index, clip_location: as in set_clip_properties
