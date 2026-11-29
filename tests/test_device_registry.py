@@ -311,3 +311,18 @@ def test_corrupt_cache_file_is_ignored(live):
     path.write_text("{broken")
     fresh = RegistryClient(live.send, DeviceRegistry(live.registry.directory))
     assert fresh.ensure("track", 0, [0])[2]["scans"] == ["light", "full"]
+
+
+def test_scan_survives_live_runtime_errors_on_optional_properties(live):
+    # Live 13: reading default_value on some stepped parameters raises
+    # RuntimeError("There is no default value available ..."), not AttributeError.
+    class NoDefault(FakeParam):
+        @property
+        def default_value(self):
+            raise RuntimeError("There is no default value available for this type of parameter")
+
+    live.device.parameters.append(NoDefault("Filter Type", 0, 0, 1, items=["Lowpass", "Highpass"]))
+    scan = live.send("scan_device", {"track_index": 0, "sample_points": 5})
+    rec = scan["parameters"][-1]
+    assert rec["name"] == "Filter Type" and "default" not in rec
+    assert rec["value_items"] == ["Lowpass", "Highpass"]
