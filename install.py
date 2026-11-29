@@ -1058,9 +1058,9 @@ def claude_desktop_config_candidates() -> List[Path]:
     """Existing Claude Desktop config files, newest first.
 
     Windows installs differ (classic installer: %APPDATA%\\Claude; Microsoft
-    Store/MSIX builds: a Claude_<id> folder under %LOCALAPPDATA% or under
-    %LOCALAPPDATA%\\Packages), so all known places are searched instead of
-    guessing one.
+    Store/MSIX builds: e.g. %LOCALAPPDATA%\\Claude-Data\\claude_<id>,
+    %LOCALAPPDATA%\\Claude_<id> or %LOCALAPPDATA%\\Packages\\Claude_<id>), so
+    every claude* folder there is searched instead of guessing one.
     """
     home = Path.home()
     found: List[Path] = []
@@ -1070,11 +1070,14 @@ def claude_desktop_config_candidates() -> List[Path]:
         roaming = Path(os.environ.get("APPDATA", str(home / "AppData" / "Roaming")))
         local = Path(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local")))
         found.append(roaming / "Claude" / CLAUDE_CONFIG)
+        # Store builds have used Claude_<id>, Packages\\Claude_<id>\\LocalCache\\...
+        # and Claude-Data\\claude_<id>: search every claude* folder there.
         for base in (local, local / "Packages"):
             if not base.is_dir():
                 continue
-            for app_dir in base.glob("Claude_*"):
-                found.extend(_find_file(app_dir, CLAUDE_CONFIG, max_depth=5))
+            for app_dir in base.iterdir():
+                if app_dir.is_dir() and app_dir.name.lower().startswith("claude"):
+                    found.extend(_find_file(app_dir, CLAUDE_CONFIG, max_depth=5))
     else:
         found.append(home / ".config" / "Claude" / CLAUDE_CONFIG)
     seen, out = set(), []

@@ -119,7 +119,7 @@ python3 install.py --configure-claude-desktop   # edits claude_desktop_config.js
 python3 install.py --print-config               # snippets for Claude Desktop and Claude Code
 ```
 
-It searches every known location (on Windows `%APPDATA%\Claude\` and the Microsoft Store folders `%LOCALAPPDATA%\Claude_…` and `%LOCALAPPDATA%\Packages\Claude_…`) and asks if it finds more than one; the right file is the one Claude opens under Settings → Developer → Edit Config. `--claude-config FILE` picks it explicitly. The resulting server command is `uv run --frozen --directory ~/.dunk-ableton-mcp/current ableton-mcp`.
+It searches every known location (on Windows `%APPDATA%\Claude\` and every `claude*` folder under `%LOCALAPPDATA%` and `%LOCALAPPDATA%\Packages`, where Microsoft Store builds keep it, e.g. `Claude-Data\claude_<id>`) and asks if it finds more than one; the right file is the one Claude opens under Settings → Developer → Edit Config. `--claude-config FILE` picks it explicitly. The resulting server command is `uv run --frozen --directory ~/.dunk-ableton-mcp/current ableton-mcp`.
 
 **After every switch:** restart Ableton Live (or re-select AbletonMCP under Settings → Link, Tempo & MIDI) and restart your MCP client. `--status` shows whether Live already runs the new Remote Script.
 

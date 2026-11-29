@@ -387,3 +387,16 @@ def test_claude_config_is_searched_not_guessed(tmp_path, monkeypatch):
     with pytest.raises(inst.InstallError):
         inst.choose_claude_config(None, False)
     assert inst.choose_claude_config(str(tmp_path / "x.json"), False) == tmp_path / "x.json"
+
+
+def test_claude_config_in_claude_data_folder(tmp_path, monkeypatch):
+    """Layout seen on a Store install: %LOCALAPPDATA%\\Claude-Data\\claude_<id>\\config."""
+    monkeypatch.setattr(inst, "IS_WINDOWS", True)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    d = tmp_path / "Local" / "Claude-Data" / "claude_pzs8sxrjxfjjc"
+    d.mkdir(parents=True)
+    (d / "claude_desktop_config.json").write_text("{}")
+    (tmp_path / "Local" / "SomethingElse").mkdir()
+    assert inst.choose_claude_config(None, True) == d / "claude_desktop_config.json"
