@@ -220,10 +220,93 @@ def test_configure_claude_desktop_keeps_env(env, monkeypatch):
     assert cfg.with_suffix(".json.bak").is_file()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX slug check")
 def test_slug():
-    assert inst.slug_for("pr/3") == "pr-3"
-    assert inst.slug_for("feature/foo bar") == "feature-foo-bar"
+    assert inst.slug_for("main") == "main"
+    assert inst.slug_for("v2.0") == "v2.0"
+    assert inst.slug_for("pr/3") == inst.slug_for("#3") == inst.slug_for("PR-3") == "pr-3"
+    slugs = {inst.slug_for(r) for r in ("feature/foo", "feature-foo", "Feature-Foo", "feature foo")}
+    assert len(slugs) == 4  # no collisions, also on case-insensitive file systems
+    assert inst.slug_for("feature/foo").startswith("feature-foo-")
+    assert inst.slug_for("feature/foo") == inst.slug_for("feature/foo")  # stable
+
+
+def test_similar_ref_names_are_installed_side_by_side(env):
+    for branch, version in (("feature/foo", "3.0.0"), ("feature-foo", "4.0.0")):
+        git(env.repo, "checkout", "-q", "-b", branch, "main")
+        commit_version(env.repo, version)
+    git(env.repo, "checkout", "-q", "main")
+    assert env.run("--ref", "feature/foo") == 0
+    assert script_version(env) == "3.0.0"
+    assert env.run("--ref", "feature-foo") == 0
+    assert script_version(env) == "4.0.0"
+    assert len(state(env)["versions"]) == 2
+    assert env.run("--switch", "feature/foo") == 0  # by original ref name
+    assert script_version(env) == "3.0.0"
+
+
+def test_abort_writes_nothing(env, monkeypatch):
+    monkeypatch.setattr(inst, "ask", lambda q: False)
+    assert inst.main(["--repo", str(env.repo), "--no-sync", "--ref", "main"]) == 1
+    assert not env.dunk.exists()  # not even the git cache
+
+
+def test_ref_moving_after_plan_installs_nothing(env, monkeypatch):
+    def ask(q):
+        commit_version(env.repo, "1.8.1")  # someone pushes while the plan is shown
+        return True
+
+    monkeypatch.setattr(inst, "ask", ask)
+    assert inst.main(["--repo", str(env.repo), "--no-sync", "--ref", "main"]) == 2
+    assert not (env.dunk / "versions" / "main").exists()
+    assert not (env.rs / "AbletonMCP").exists()
+
+
+def test_failed_remote_script_copy_keeps_old_version(env, monkeypatch):
+    assert env.run("--ref", "main", "--copy") == 0
+    real_move = inst.shutil.move
+
+    def locked(src, dst):
+        if Path(dst) == env.rs / "AbletonMCP" and "staging" in Path(src).parts:
+            raise PermissionError("folder is locked")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(inst.shutil, "move", locked)
+    assert env.run("--ref", "v2.0") == 2
+    assert script_version(env) == "1.8.0"  # old copy is back
+    assert state(env)["current"] == "main"
+    assert inst.link_target(env.dunk / "current").name == "main"
+
+
+def test_failed_foreign_folder_replacement_is_undone(env, monkeypatch):
+    old = env.rs / "AbletonMCP"
+    old.mkdir(parents=True)
+    (old / "__init__.py").write_text('SCRIPT_VERSION = "1.7.0"\n')
+    monkeypatch.setattr(inst, "point_link", _fail_for("AbletonMCP"))
+    monkeypatch.setattr(inst.Installer, "_stage_copy", lambda self, slug: (_ for _ in ()).throw(OSError("disk full")))
+    assert env.run("--ref", "main") == 2
+    assert script_version(env) == "1.7.0"
+    assert not (env.dunk / "current").exists()
+    assert not (env.dunk / "state.json").exists()
+
+
+def test_failed_current_switch_restores_everything(env, monkeypatch):
+    assert env.run("--ref", "main", "--copy") == 0
+    monkeypatch.setattr(inst, "point_link", _fail_for("current"))
+    assert env.run("--ref", "v2.0") == 2
+    assert state(env)["current"] == "main"
+    assert inst.link_target(env.dunk / "current").name == "main"
+    assert script_version(env) == "1.8.0"
+
+
+def _fail_for(name):
+    real = inst.point_link
+
+    def point_link(link, target):
+        if link.name == name:
+            raise inst.InstallError("simulated failure")
+        return real(link, target)
+
+    return point_link
 
 
 def test_github_slug():

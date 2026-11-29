@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -78,12 +79,34 @@ def short(commit: Optional[str]) -> str:
     return (commit or "?")[:7]
 
 
+PR_RE = re.compile(r"(?:pr[/-]|#)(\d+)", re.I)
+
+
+def canonical_ref(ref: str) -> str:
+    """'#3', 'PR-3', 'pr/3' all mean pull request 3 -> 'pr/3'."""
+    ref = ref.strip()
+    m = PR_RE.fullmatch(ref)
+    return f"pr/{m.group(1)}" if m else ref
+
+
 def slug_for(ref: str) -> str:
-    """Folder name for a ref: 'pr/3' -> 'pr-3', 'feature/x' -> 'feature-x'."""
-    s = re.sub(r"[^A-Za-z0-9._-]+", "-", ref.strip()).strip("-.")
+    """Unique folder name for a ref.
+
+    A ref that is already a safe, lower-case folder name keeps it ('main',
+    'v2.0'); pull requests become 'pr-<N>'. Anything else gets a short hash
+    of the original ref, so 'feature/foo', 'feature-foo' and 'Feature-Foo'
+    never share a folder (also on case-insensitive file systems).
+    """
+    ref = canonical_ref(ref)
+    m = re.fullmatch(r"pr/(\d+)", ref)
+    if m:
+        return f"pr-{m.group(1)}"  # a branch can't be named like this here: pr-N always means the PR
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", ref).strip("-.")
     if not s:
         raise InstallError(f"Cannot use {ref!r} as a version name")
-    return s
+    if s == ref and s == s.lower() and not PR_RE.fullmatch(s):
+        return s
+    return f"{s.lower()}-{hashlib.sha1(ref.encode('utf-8')).hexdigest()[:6]}"
 
 
 def run_git(args: List[str], cwd: Optional[Path] = None, check: bool = True) -> str:
@@ -358,7 +381,7 @@ def describe(v: Dict) -> str:
 
 def resolve_remote(repo: str, ref: str) -> Tuple[str, str]:
     """Return (remote ref name or sha, commit) using `git ls-remote` only."""
-    m = re.fullmatch(r"(?:pr[/-]|#)(\d+)", ref.strip(), re.I)
+    m = PR_RE.fullmatch(ref.strip())
     if m:
         name = f"refs/pull/{m.group(1)}/head"
         out = run_git(["ls-remote", repo, name])
@@ -463,6 +486,12 @@ def fetch(cache: Path, remote_ref: str, slug: str) -> str:
     return run_git(["rev-parse", f"{local}^{{commit}}"], cwd=cache)
 
 
+def commit_cached(cache: Path, commit: str) -> bool:
+    proc = subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=str(cache),
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return proc.returncode == 0
+
+
 def worktree_commit(d: Path) -> Optional[str]:
     if not d.is_dir():
         return None
@@ -538,18 +567,31 @@ class Installer:
             return "foreign", None
         return "missing", None
 
+    def find_installed(self, name: str) -> Optional[str]:
+        """Installed version by folder name or by the ref it was installed from."""
+        st = self.state
+        if name in st.versions:
+            return name
+        ref = canonical_ref(name)
+        for slug, info in st.versions.items():
+            if info.get("ref") == ref:
+                return slug
+        slug = slug_for(name)
+        return slug if slug in st.versions else None
+
     # -- plan + apply --------------------------------------------------------
 
     def install(self, ref: Optional[str], switch_only: Optional[str]) -> int:
         st = self.state
         if switch_only:
-            slug = switch_only if switch_only in st.versions else slug_for(switch_only)
+            slug = self.find_installed(switch_only) or switch_only
             if slug not in st.versions or not (self.versions_dir / slug).is_dir():
                 raise InstallError(f"{switch_only!r} is not installed. Installed: {', '.join(st.versions) or 'none'}")
             info = st.versions[slug]
             ref, remote_ref, commit = info["ref"], info["remote_ref"], info["commit"]
         else:
             assert ref
+            ref = canonical_ref(ref)
             slug = slug_for(ref)
             print(f"Looking up {ref!r} on {self.repo} ...")
             remote_ref, commit = resolve_remote(self.repo, ref)
@@ -563,20 +605,14 @@ class Installer:
                 "to activate it without updating."
             )
 
-        # fetch first (cache only) so the plan can show real version numbers
-        if not switch_only and not self.args.dry_run:
-            print("Fetching into the local cache (nothing is installed yet) ...")
-            ensure_cache(self.home, self.repo)
-            commit = fetch(self.cache, remote_ref, slug)
-
+        # Nothing is written before the confirmation, not even the git cache:
+        # the plan uses `git ls-remote`, and version numbers only if the commit
+        # is already cached.
         new_versions: Dict = {}
         if have_dir and old_commit == commit:
             new_versions = versions_in_dir(target_dir)
-        elif (self.cache / "HEAD").is_file() and len(commit) == 40:
-            try:
-                new_versions = versions_in_commit(self.cache, commit)
-            except InstallError:
-                new_versions = {}
+        elif (self.cache / "HEAD").is_file() and len(commit) == 40 and commit_cached(self.cache, commit):
+            new_versions = versions_in_commit(self.cache, commit)
 
         rs_dir, other_rs = self.remote_scripts_dir()
         copy_mode = self.args.copy or (self.state.data.get("script_mode") == "copy" and not self.args.link)
@@ -593,10 +629,12 @@ class Installer:
         else:
             print("  Active now : nothing managed by this installer yet")
         print(f"  Next       : {slug} = {ref} @ {short(commit)}"
-              + (f" ({describe(new_versions)})" if any(new_versions.values()) else ""))
+              + (f" ({describe(new_versions)})" if any(new_versions.values())
+                 else " (version numbers are shown after the fetch)"))
         print()
         steps: List[str] = []
         if not switch_only:
+            steps.append(f"Fetch {ref} into the git cache {display(self.cache)}")
             if not have_dir:
                 steps.append(f"Create {display(target_dir)} (git worktree @ {short(commit)})")
             elif old_commit != commit:
@@ -607,10 +645,6 @@ class Installer:
             steps.append(f"uv sync in {display(target_dir)} (server dependencies; aborts before switching if it fails)")
         elif not uv:
             steps.append("SKIP uv sync: uv not found. The server needs uv: https://docs.astral.sh/uv/")
-        if cur == slug:
-            steps.append(f"{display(self.current_link)} already points to {slug} (no change)")
-        else:
-            steps.append(f"Point {display(self.current_link)} -> versions/{slug}")
 
         if rs_dir is None:
             steps.append("Remote Script: NO Ableton User Library found. Pass --remote-scripts \"<User Library>/Remote Scripts\".")
@@ -632,6 +666,11 @@ class Installer:
                 steps.append(f"Link {display(entry)} -> {display(script_src)}")
             if other_rs:
                 steps.append("Other User Libraries found (not touched): " + ", ".join(str(p) for p in other_rs))
+        if cur == slug:
+            steps.append(f"{display(self.current_link)} already points to {slug} (no change)")
+        else:
+            steps.append(f"Point {display(self.current_link)} -> versions/{slug} "
+                         "(if a step fails, the previous version stays active)")
         self_copy = self.home / "install.py"
         refresh_self = not self_copy.is_file() or self_copy.read_bytes() != Path(__file__).read_bytes()
         if refresh_self:
@@ -665,6 +704,16 @@ class Installer:
         self.home.mkdir(parents=True, exist_ok=True)
         self.versions_dir.mkdir(parents=True, exist_ok=True)
         if not switch_only:
+            print(f"Fetching {ref} ...")
+            ensure_cache(self.home, self.repo)
+            fetched = fetch(self.cache, remote_ref, slug)
+            if len(commit) == 40 and fetched != commit:
+                raise InstallError(
+                    f"{ref} moved from {short(commit)} to {short(fetched)} after the plan was shown. "
+                    "Nothing was installed; run the command again to see the new plan."
+                )
+            commit = fetched
+            print(f"  {describe(versions_in_commit(self.cache, commit))}")
             if not have_dir:
                 run_git(["worktree", "prune"], cwd=self.cache, check=False)
                 run_git(["worktree", "add", "--detach", "--force", str(target_dir), commit], cwd=self.cache)
@@ -683,8 +732,16 @@ class Installer:
                 raise InstallError(f"uv sync failed in {target_dir}; still on {cur or 'nothing'}.")
 
         prev = cur
-        point_link(self.current_link, target_dir)
+        old_current = link_target(self.current_link) if is_link(self.current_link) else None
+        # Remote Script first: in link mode it points at current/..., which
+        # does not change here; in copy mode it is staged and swapped in one
+        # step. If it fails, nothing else has changed yet.
         mode = self._place_remote_script(rs_dir, slug, copy_mode)
+        try:
+            point_link(self.current_link, target_dir)
+        except Exception as e:
+            restored = self._restore_after_failed_switch(rs_dir, mode, prev, old_current)
+            raise InstallError(f"Could not switch {display(self.current_link)}: {e}. {restored}")
 
         entry = st.versions.get(slug, {})
         entry.update({"ref": ref, "remote_ref": remote_ref, "commit": commit})
@@ -720,46 +777,113 @@ class Installer:
         return 0
 
     def _place_remote_script(self, rs_dir: Path, slug: str, copy_mode: bool) -> str:
+        """Put the Remote Script in place, or leave the old one exactly as it was.
+
+        Whatever was there is first moved to backups/ and moved back if the
+        new link or copy cannot be created (e.g. a locked folder on Windows).
+        """
         rs_dir.mkdir(parents=True, exist_ok=True)
         entry = rs_dir / SCRIPT_FOLDER
         src = self.current_link / SCRIPT_SOURCE
         kind, tgt = self.script_entry_state(rs_dir)
 
-        if not copy_mode:
-            if kind == "link" and tgt is not None and os.path.normcase(str(tgt)) == os.path.normcase(str(src)):
-                return self.state.data.get("script_mode") or "symlink"
-            if kind in ("foreign", "managed-copy", "link"):
-                self._backup(entry)  # a foreign link is recorded as a note
-            try:
-                return point_link(entry, src)
-            except (InstallError, OSError) as e:
-                print(f"Could not link the Remote Script ({e}); falling back to a copy.")
+        if not copy_mode and kind == "link" and tgt is not None \
+                and os.path.normcase(str(tgt)) == os.path.normcase(str(src)):
+            return self.state.data.get("script_mode") or "symlink"
 
-        # copy mode: refresh a managed copy, back up anything else
-        if is_link(entry):
-            self._backup(entry)
-        elif kind == "foreign":
-            self._backup(entry)
-        elif entry.exists():
-            shutil.rmtree(str(entry))
-        shutil.copytree(str(self.versions_dir / slug / SCRIPT_SOURCE), str(entry),
+        staged: Optional[Path] = None
+        if copy_mode:
+            staged = self._stage_copy(slug)  # before touching the old entry
+        ours = kind == "managed-copy" or (
+            kind == "link" and tgt is not None and os.path.normcase(str(tgt)) == os.path.normcase(str(src)))
+        backup = self._backup(entry, quiet=ours) if kind != "missing" else None
+        try:
+            if not copy_mode:
+                try:
+                    mode = point_link(entry, src)
+                except (InstallError, OSError) as e:
+                    print(f"Could not link the Remote Script ({e}); falling back to a copy.")
+                    staged = self._stage_copy(slug)
+            if staged is not None:
+                shutil.move(str(staged), str(entry))
+                mode = "copy"
+            if ours and backup is not None:  # our own old link/copy: no need to keep it
+                if backup[0].is_dir():
+                    shutil.rmtree(str(backup[0]), ignore_errors=True)
+                elif backup[0].exists():
+                    backup[0].unlink()
+            return mode
+        except Exception as e:
+            if is_link(entry):
+                remove_link(entry)
+            elif entry.exists():
+                shutil.rmtree(str(entry), ignore_errors=True)
+            restored = self._restore_backup(entry, backup)
+            raise InstallError(f"Could not place the Remote Script in {entry}: {e}. {restored}")
+        finally:
+            if staged is not None and staged.exists():
+                shutil.rmtree(str(staged), ignore_errors=True)
+
+    def _stage_copy(self, slug: str) -> Path:
+        """Copy a version's Remote Script to staging/ (outside Live's folder)."""
+        staging = self.home / "staging"
+        staging.mkdir(parents=True, exist_ok=True)
+        dest = staging / f"{SCRIPT_FOLDER}-{slug}"
+        if dest.exists():
+            shutil.rmtree(str(dest))
+        shutil.copytree(str(self.versions_dir / slug / SCRIPT_SOURCE), str(dest),
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        (entry / MANAGED_MARKER).write_text(
-            json.dumps({"version": slug, "commit": self.state.versions.get(slug, {}).get("commit")}) + "\n",
+        (dest / MANAGED_MARKER).write_text(
+            json.dumps({"version": slug, "commit": worktree_commit(self.versions_dir / slug)}) + "\n",
             encoding="utf-8",
         )
-        return "copy"
+        return dest
 
-    def _backup(self, entry: Path) -> None:
+    def _backup(self, entry: Path, quiet: bool = False) -> Tuple[Path, Optional[Path]]:
+        """Move entry out of Live's folder. Returns (backup path, old link target)."""
         backups = self.home / "backups"
         backups.mkdir(parents=True, exist_ok=True)
-        dest = backups / f"{SCRIPT_FOLDER}-{_dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        dest = backups / f"{SCRIPT_FOLDER}-{_dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
         if is_link(entry):
-            dest.write_text(f"was a link to {link_target(entry)}\n", encoding="utf-8")
+            target = link_target(entry)
+            dest.write_text(f"was a link to {target}\n", encoding="utf-8")
             remove_link(entry)
-        else:
-            shutil.move(str(entry), str(dest))
-        print(f"Moved previous {entry} to {dest}")
+            return dest, target
+        shutil.move(str(entry), str(dest))
+        if not quiet:
+            print(f"Moved previous {entry} to {dest}")
+        return dest, None
+
+    def _restore_backup(self, entry: Path, backup: Optional[Tuple[Path, Optional[Path]]]) -> str:
+        if backup is None:
+            return "Nothing was there before."
+        dest, target = backup
+        try:
+            if target is not None:
+                make_dir_link(entry, target)
+                dest.unlink()
+            else:
+                shutil.move(str(dest), str(entry))
+            return "The previous Remote Script was put back."
+        except Exception as e:
+            return f"Restoring the previous Remote Script failed too ({e}); it is in {dest}."
+
+    def _restore_after_failed_switch(self, rs_dir: Path, mode: str, prev: Optional[str],
+                                     old_current: Optional[Path]) -> str:
+        notes = []
+        if old_current is not None and not is_link(self.current_link):
+            try:
+                make_dir_link(self.current_link, old_current)
+                notes.append(f"{display(self.current_link)} points to {old_current.name} again.")
+            except Exception as e:
+                notes.append(f"Restoring {display(self.current_link)} failed ({e}).")
+        if mode == "copy" and prev and (self.versions_dir / prev).is_dir():
+            try:
+                self._place_remote_script(rs_dir, prev, True)
+                notes.append(f"Remote Script copy of {prev} restored.")
+            except Exception as e:
+                notes.append(f"Restoring the Remote Script copy failed ({e}).")
+        return " ".join(notes) + f" Still active: {prev or 'nothing'}."
 
     # -- other commands ------------------------------------------------------
 
@@ -851,8 +975,8 @@ class Installer:
 
     def remove(self, name: str) -> int:
         st = self.state
-        slug = name if name in st.versions else slug_for(name)
-        if slug not in st.versions:
+        slug = self.find_installed(name)
+        if slug is None:
             raise InstallError(f"{name!r} is not installed.")
         if slug == st.current:
             raise InstallError("Cannot remove the active version; switch first.")

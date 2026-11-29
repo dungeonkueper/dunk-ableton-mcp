@@ -82,7 +82,7 @@ That's it — ask Claude to build something.
 
 ## Installing and switching versions of this fork (`install.py`)
 
-`install.py` installs any branch, tag or pull request of this fork side by side and switches between them. You run it yourself; it prints a plan (what is active now, what comes next, which paths change) and only continues after you answer `y`. It needs Python 3.8+, git and [uv](https://docs.astral.sh/uv/), nothing else.
+`install.py` installs any branch, tag or pull request of this fork side by side and switches between them. You run it yourself; it prints a plan (what is active now, what comes next, which paths change) and writes nothing, not even its git cache, until you answer `y`. It needs Python 3.8+, git and [uv](https://docs.astral.sh/uv/), nothing else.
 
 ```bash
 curl -O https://raw.githubusercontent.com/dungeonkueper/dunk-ableton-mcp/main/install.py
@@ -104,13 +104,13 @@ After the first run the installer keeps a copy of itself at `~/.dunk-ableton-mcp
 
 | Path | What it is |
 |---|---|
-| `versions/<name>/` | one git worktree per branch/tag/PR (`pr/3` becomes `pr-3`), with its own `.venv` |
+| `versions/<name>/` | one git worktree per branch/tag/PR, with its own `.venv`. `main`, `v2.0` keep their name, `pr/3` becomes `pr-3`, other names get a short hash (`feature/foo` → `feature-foo-1a2b3c`) so similar names never share a folder. `--switch`/`--remove` accept the folder name or the original ref |
 | `current` | link to the active version |
 | `<User Library>/Remote Scripts/AbletonMCP` | link to `current/AbletonMCP_Remote_Script` |
 | `backups/` | anything that was in the way (e.g. a script installed by `ableton-mcp-install-script`) |
 | `state.json` | active and previous version, chosen Remote Scripts folder |
 
-A switch moves the `current` link only, after `uv sync` succeeded for the new version, so a version that fails to install never becomes active. Running `--ref` for an installed version again updates it; a version folder with local edits is not updated (use `--switch`).
+A switch moves the `current` link only, after `uv sync` and the Remote Script step succeeded, so a version that fails to install never becomes active; if a step fails (e.g. a locked folder on Windows), the previous link, copy or folder is put back. Running `--ref` for an installed version again updates it; a version folder with local edits is not updated (use `--switch`).
 
 **One-time client setup.** Let your MCP client start the server from `current`:
 
