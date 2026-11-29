@@ -153,6 +153,14 @@ MAX_SCAN_SAMPLE_POINTS = 33
 MAX_SCAN_STR_CALLS = 8192
 MAX_SCAN_VALUE_ITEMS = 128
 MAX_BATCH_PARAMETER_CHANGES = 64
+
+
+def _live_attr(obj, name, fallback):
+    """getattr that also survives Live's RuntimeError for unavailable properties."""
+    try:
+        return getattr(obj, name, fallback)
+    except Exception:
+        return fallback
 INTEGRATION_COMMANDS.update(V2_COMMANDS)
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -1937,14 +1945,16 @@ class AbletonMCP(ControlSurface):
             low, high = float(param.min), float(param.max)
             quantized = bool(getattr(param, "is_quantized", False))
             rec = {"index": i, "name": str(param.name), "parameter_id": self._identity_for(param),
-                   "original_name": str(getattr(param, "original_name", param.name)),
+                   "original_name": str(_live_attr(param, "original_name", param.name)),
                    "min": low, "max": high, "is_quantized": quantized,
                    "is_enabled": bool(getattr(param, "is_enabled", True))}
             try:
                 rec["value"] = finite_number(param.value, "parameter value")
             except ValueError:
                 rec["value"] = None
-            default = getattr(param, "default_value", None)
+            # Live raises RuntimeError (not AttributeError) for parameters
+            # without a default, e.g. Auto Filter's stepped ones.
+            default = _live_attr(param, "default_value", None)
             if isinstance(default, (int, float)) and not isinstance(default, bool) and math.isfinite(default):
                 rec["default"] = float(default)
             formatter = getattr(param, "str_for_value", None)
@@ -1959,14 +1969,17 @@ class AbletonMCP(ControlSurface):
                 rec["samples"] = [[low + (high - low) * k / float(points - 1),
                                    str(formatter(low + (high - low) * k / float(points - 1)))] for k in range(points)]
             if callable(formatter) and rec["value"] is not None:
-                rec["display"] = str(formatter(rec["value"]))
+                try:
+                    rec["display"] = str(formatter(rec["value"]))
+                except Exception:
+                    pass
             records.append(rec)
         return {
             "track_index": index, "track_type": kind, "target_id": self._identity_for(track),
             "device_path": path, "device_id": self._identity_for(device),
             "class_name": str(device.class_name),
-            "class_display_name": str(getattr(device, "class_display_name", device.class_name)),
-            "name": str(getattr(device, "name", "")), "live_version": self._live_version(),
+            "class_display_name": str(_live_attr(device, "class_display_name", device.class_name)),
+            "name": str(_live_attr(device, "name", "")), "live_version": self._live_version(),
             "parameter_count": len(parameters), "parameters": records,
             "parameters_truncated": len(parameters) > MAX_SCAN_PARAMETERS,
             "samples_truncated": budget[0] < 0 or any(
