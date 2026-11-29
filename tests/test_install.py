@@ -348,3 +348,20 @@ def test_plan_shows_pr_warning(env, monkeypatch, capsys):
     assert "Pull request #3: installing it runs" in out
     assert env.run("--ref", "main", "--dry-run") == 0
     assert "Pull request #" not in capsys.readouterr().out
+
+
+def test_non_cp1252_bytes_in_repo_files(env, monkeypatch):
+    """Windows reads subprocess output as cp1252 by default; 0x90 is undefined there."""
+    (env.repo / "AbletonMCP_Remote_Script" / "__init__.py").write_text(
+        'SCRIPT_VERSION = "1.8.0"\n# ΐ ‐ non-ASCII comment\n', encoding="utf-8")
+    git(env.repo, "commit", "-q", "-am", "utf8")
+    real_run = inst.subprocess.run
+
+    def cp1252_run(*args, **kwargs):
+        if kwargs.get("universal_newlines") and "encoding" not in kwargs:
+            kwargs["encoding"] = "cp1252"  # what Windows would use
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(inst.subprocess, "run", cp1252_run)
+    assert env.run("--ref", "main") == 0
+    assert script_version(env) == "1.8.0"

@@ -116,7 +116,10 @@ def run_git(args: List[str], cwd: Optional[Path] = None, check: bool = True) -> 
             cwd=str(cwd) if cwd else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            universal_newlines=True,
+            # git prints file contents and paths as UTF-8; the Windows default
+            # (cp1252) cannot decode every byte and broke `git show`.
+            encoding="utf-8",
+            errors="replace",
         )
     except FileNotFoundError:
         raise InstallError("git not found. Install git first (https://git-scm.com).")
@@ -197,6 +200,7 @@ def make_dir_link(link: Path, target: Path) -> str:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         universal_newlines=True,
+        errors="replace",
     )
     if proc.returncode != 0:
         raise InstallError(
@@ -1080,6 +1084,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:  # never crash on a console that cannot show a character
+            stream.reconfigure(errors="replace")  # type: ignore[attr-defined]
+        except (AttributeError, ValueError):
+            pass
     args = build_parser().parse_args(argv)
     try:
         inst = Installer(args)
