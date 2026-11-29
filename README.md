@@ -80,6 +80,55 @@ That's it — ask Claude to build something.
 
 ---
 
+## Installing and switching versions of this fork (`install.py`)
+
+`install.py` installs any branch, tag or pull request of this fork side by side and switches between them. You run it yourself; it prints a plan (what is active now, what comes next, which paths change) and writes nothing, not even its git cache, until you answer `y`. It needs Python 3.8+, git and [uv](https://docs.astral.sh/uv/), nothing else.
+
+```bash
+curl -O https://raw.githubusercontent.com/dungeonkueper/dunk-ableton-mcp/main/install.py
+
+python3 install.py --ref main            # upstream state (Remote Script 1.9.x)
+python3 install.py --ref v2.0            # a branch
+python3 install.py --ref pr/3            # a pull request
+python3 install.py --ref v2.0 --dry-run  # plan only, changes nothing
+python3 install.py --list                # installed versions (* active, < previous)
+python3 install.py --switch main         # activate an installed version without fetching
+python3 install.py --rollback            # back to the previous version
+python3 install.py --status              # links, versions, and what Live reports
+python3 install.py --remove pr-3         # delete an inactive version
+```
+
+After the first run the installer keeps a copy of itself at `~/.dunk-ableton-mcp/install.py`. On Windows, use `py install.py …`.
+
+**How it works.** Everything lives in `~/.dunk-ableton-mcp` (override with `DUNK_MCP_HOME`); your own git checkout is never touched.
+
+| Path | What it is |
+|---|---|
+| `versions/<name>/` | one git worktree per branch/tag/PR, with its own `.venv`. `main`, `v2.0` keep their name, `pr/3` becomes `pr-3`, other names get a short hash (`feature/foo` → `feature-foo-1a2b3c`) so similar names never share a folder. `--switch`/`--remove` accept the folder name or the original ref |
+| `current` | link to the active version |
+| `<User Library>/Remote Scripts/AbletonMCP` | link to `current/AbletonMCP_Remote_Script` |
+| `backups/` | anything that was in the way (e.g. a script installed by `ableton-mcp-install-script`) |
+| `state.json` | active and previous version, chosen Remote Scripts folder |
+
+A switch moves the `current` link only, after `uv sync` and the Remote Script step succeeded, so a version that fails to install never becomes active; if a step fails (e.g. a locked folder on Windows), the previous link, copy or folder is put back. Running `--ref` for an installed version again updates it; a version folder with local edits is not updated (use `--switch`).
+
+**One-time client setup.** Let your MCP client start the server from `current`:
+
+```bash
+python3 install.py --configure-claude-desktop   # edits claude_desktop_config.json after asking, keeps a .bak and your "env"
+python3 install.py --print-config               # snippets for Claude Desktop and Claude Code
+```
+
+It searches every known location (on Windows `%APPDATA%\Claude\` and every `claude*` folder under `%LOCALAPPDATA%` and `%LOCALAPPDATA%\Packages`, where Microsoft Store builds keep it, e.g. `Claude-Data\claude_<id>`) and asks if it finds more than one; the right file is the one Claude opens under Settings → Developer → Edit Config. `--claude-config FILE` picks it explicitly. The resulting server command is `uv run --frozen --directory ~/.dunk-ableton-mcp/current ableton-mcp`.
+
+**After every switch:** restart Ableton Live (or re-select AbletonMCP under Settings → Link, Tempo & MIDI) and restart your MCP client. `--status` shows whether Live already runs the new Remote Script.
+
+**Pull requests.** `--ref pr/N` installs code that may not be reviewed yet, and anyone can open a pull request on a public repository. The plan therefore shows a warning with the PR's author and whether it comes from a fork (looked up on the GitHub API; if that is not reachable, the warning says so). Only confirm a PR from someone you trust.
+
+**Windows and odd setups.** Links are symlinks; on Windows without Developer Mode the installer uses directory junctions, which need no admin rights. If the Remote Script cannot be linked it is copied instead (`--copy` forces this, `--link` switches back). If your User Library is not found, pass `--remote-scripts "<User Library>/Remote Scripts"` once; it is remembered.
+
+---
+
 ## Table of Contents
 
 - [Quickstart](#quickstart)
@@ -255,6 +304,15 @@ Once the config file has been set on Claude, and the remote script is running in
 - Load instruments and effects from Ableton's browser
 - Add notes to MIDI clips
 - Change tempo and other session parameters
+- Create return tracks and set send levels
+- Write clip automation (e.g. filter sweeps, volume or send rides) and read it back
+- Scenes: launch, scene tempo, time signature and color; delete return tracks
+- Edit clips: loop and markers, launch settings, audio gain/pitch/warp, quantize, crop, duplicate loop or region
+- Transport: arrangement loop, record/punch, launch quantization, locator jumps, capture MIDI
+- `undo` / `redo` tools
+- Create clips directly in the Arrangement (MIDI with notes, or audio files)
+- Insert Live's own devices by name, without a browser search (Live 12.3+)
+- Read and set the Set's key and scale (Live 12 Scale Mode)
 
 ### Example Commands
 
@@ -273,6 +331,10 @@ Here are some examples of what you can ask Claude to do:
 | *"Add a jazz chord progression to the clip in track 1"* | |
 | *"Set the tempo to 120 BPM"* | |
 | *"Play the clip in track 2"* | |
+| *"Set the song to D Dorian and write a bassline that stays in the scale"* | |
+| *"Put an 8-bar MIDI clip at bar 17 on the bass track and add an EQ Eight"* | |
+| *"Loop bars 9 to 16 and turn on punch in"* | |
+| *"Show me the filter automation in the lead clip"* | |
 
 ---
 
@@ -298,6 +360,33 @@ The system uses a simple JSON-based protocol over TCP sockets:
 - Creating complex musical arrangements might need to be broken down into smaller steps
 - The tool is designed to work with Ableton's default devices and browser items
 - Always save your work before extensive experimentation
+
+### Fork changelog (dungeonkueper/dunk-ableton-mcp)
+
+**Remote Script 2.0.0+dunk.2** (based on upstream 1.9.0 + 1.9.0+dunk.1; update the Remote Script together with the server; Live 12 recommended)
+
+Upstream already covers mixer (`set_track_mixer`, incl. sends), transport and song settings (`get_transport`, `set_song_settings`, `stop_all_clips`, `jump_to_cue`), track/scene create/duplicate/delete/rename (`edit_structure`) and an undo step per command. 2.0 adds only what upstream lacks; all 2.0 commands go through upstream's main-thread queue, undo step and safety policy.
+
+- `undo` / `redo` (safety category `undo`).
+- `delete_return_track` (`delete`, off by default), `fire_scene` (`playback`), `set_scene_properties` (name, tempo, tempo on/off, time signature, color).
+- `set_clip_properties`: loop on/off, loop start/end, start/end markers, mute, color, launch mode and quantization, legato, velocity amount; for audio clips gain, pitch, warping and warp mode. Session and Arrangement clips.
+- `edit_clip(action=...)`: `quantize` (notes; grid and strength), `crop`, `duplicate_loop`, `duplicate_region` (MIDI), `duplicate_slot` (Session).
+- `set_transport`: only what `set_song_settings` leaves out: loop on/off and range, record mode, session record, punch in/out, global launch quantization. Tempo, signature, metronome, overdub and swing are refused with a pointer to `set_song_settings`.
+- `transport_action` (`playback`): continue playing, jump by beats, jump to next/previous locator, tap tempo, capture MIDI, re-enable automation.
+- `create_arrangement_clip(track_index, start_time, length, path, name, notes)` (`structure`): creates a clip directly in the Arrangement with `Track.create_midi_clip` / `Track.create_audio_clip` (Live 12). `delete_arrangement_clip` (`delete`, off by default).
+- `get_clip_automation`: reads clip envelopes back (`Envelope.events_in_range`, `value_at_time`), with the parameter indices `set_clip_automation` takes.
+- `insert_device(track_index, device_name, device_index)` (`structure`): native Live devices by name via `Track.insert_device` (Live 12.3+).
+- `read_scale` / `set_scale`: key and scale of the Set, including `scale_name` (which `set_song_settings` cannot set) and the note names in the scale. `root_note` takes "F#", "Bb" or 0–11.
+- `duplicate_to_arrangement` warns when the Arrangement copy lost the Session clip's automation (Live 12.4.5); `set_clip_automation` on an Arrangement clip explains that Live cannot create a new envelope there.
+
+Dropped from the original 2.0 draft because upstream has them: `set_track_mixer` (2.0 also set monitoring and color; upstream does not yet), `get_transport`, `delete_track`, `duplicate_track`, `create_scene`, `delete_scene`, `duplicate_scene`, the `stop_all_clips` action and 2.0's own undo grouping.
+
+**Remote Script 1.9.0+dunk.1** (based on upstream 1.9.0; update the Remote Script together with the server)
+
+- New tool `create_return_track`, mapped to `Song.create_return_track()`. Like the Live API it takes no index: the return track is appended, and every track gets a new send for it. Safety category: `structure`.
+- New tool `set_send(track_index, send_index, value, track_type="track")`, mapped to `track.mixer_device.sends[send_index].value`. `send_index` equals the return track index (send A = 0). `value` uses Live's units (0.0–1.0); out-of-range values fail instead of being clamped. `track_type="return"` sets a return track's send to another return. Safety category: `mixer`. Upstream's guarded `set_track_mixer` can also set sends.
+- New tool `set_clip_automation(track_index, clip_index, points, parameter_type="device", ...)`, mapped to `Clip.automation_envelope` / `create_automation_envelope` and `AutomationEnvelope.insert_step`. Targets a device parameter (`device_index`, `parameter_index`), `volume`, `panning` or a `send` (`send_index`), on a Session clip or, with `clip_location="arrangement"`, an Arrangement clip. Ramps are approximated with steps of `resolution` beats (default 0.25). Values outside the parameter range are rejected. Safety category: `edit`.
+- New tool `clear_clip_automation`, mapped to `Clip.clear_envelope` (one parameter) or `Clip.clear_all_envelopes` (`parameter_type="all"`). Safety category: `delete`, which upstream's safety policy disables by default (enable it in `~/.config/ableton-mcp/safety.json`, as for `clear_notes_from_clip`).
 
 ---
 
