@@ -54,6 +54,7 @@ IO = {
     "live.observer": (2, 2, ["", ""]),
     "route": (1, 2, ["", ""]),
     "zl": (2, 2, ["", ""]),
+    "tosymbol": (1, 1, [""]),
 }
 
 
@@ -179,13 +180,17 @@ def build():
     lpath = p.obj("live.path", 700, 160)
     obs = p.obj("live.observer name", 700, 190)
     route = p.obj("route name", 700, 220)
-    setmsg = p.msg("set %s $1" % ADDRESS, 700, 250)
+    # tosymbol keeps names with spaces ("Lead Vox") in one atom; "$1" alone
+    # would cut them to the first word.
+    tosym = p.obj("tosymbol", 700, 250)
+    setmsg = p.msg("set %s $1" % ADDRESS, 700, 280)
     p.connect(t2, 1, path_msg, 0)
     p.connect(path_msg, 0, lpath, 0)
     p.connect(lpath, 0, obs, 1)       # "id N" into the observer's right inlet
     p.connect(obs, 0, route, 0)
-    p.connect(route, 0, setmsg, 0)
-    p.connect(route, 1, setmsg, 0)    # observers may output the bare value
+    p.connect(route, 0, tosym, 0)
+    p.connect(route, 1, tosym, 0)     # observers may output the bare value
+    p.connect(tosym, 0, setmsg, 0)
     p.connect(setmsg, 0, pre, 0)
     return p.to_json()
 
