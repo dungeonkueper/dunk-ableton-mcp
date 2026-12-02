@@ -398,3 +398,22 @@ def test_silent_window_is_flagged():
 def test_lowest_band_is_named_sub_not_air():
     from MCP_Server.ears import mixdoctor, thirds
     assert mixdoctor.zone(float(thirds.CENTRES[0]))["zone"] == "sub"
+
+
+def test_quoted_source_name_from_max_is_unquoted():
+    from MCP_Server.ears.mixfeed import parse_frame, N_ARGS
+    name, _, _ = parse_frame(['"6-Oracle Halo Dust Kit"'] + [0.0] * (N_ARGS - 1))
+    assert name == "6-Oracle Halo Dust Kit"
+
+
+def test_loud_low_clash_outranks_quiet_high_clash():
+    import numpy as np
+    from MCP_Server.ears import mixdoctor, thirds
+    f = thirds.CENTRES
+    kick = np.where(f < 250, 10 ** (-30 / 10), 10 ** (-46 / 10))
+    bass = kick.copy()
+    bass[(f >= 250) & (f < 1600)] = 10 ** (-70 / 10)  # gap so the two ranges are separate
+    kick[(f >= 250) & (f < 1600)] = 10 ** (-40 / 10)
+    out = mixdoctor.masking({"Kick": kick, "Bass": bass})
+    assert out[0]["focus_hz"] < 250
+    assert "fundamental" in out[0]["hint"]

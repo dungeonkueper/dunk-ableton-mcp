@@ -117,7 +117,11 @@ def parse_frame(args: List[Any]) -> Tuple[str, np.ndarray, np.ndarray]:
     values = np.array([float(a) for a in args[1:]], dtype=np.float64)
     if not np.all(np.isfinite(values)) or np.any(values < 0):
         raise ValueError("levels must be finite and non-negative")
-    return args[0].strip() or "?", values[:N_LEVELS], values[N_LEVELS:]
+    # Max quotes symbols that contain spaces ("6-Oracle Halo Dust Kit").
+    name = args[0].strip()
+    if len(name) >= 2 and name[0] == name[-1] == '"':
+        name = name[1:-1].strip()
+    return name or "?", values[:N_LEVELS], values[N_LEVELS:]
 
 
 class MixFeed(object):

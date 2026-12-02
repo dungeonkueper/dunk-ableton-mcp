@@ -152,6 +152,9 @@ def masking(sources: Dict[str, np.ndarray], floor_db: float = -60.0, window_db: 
             if not ok.any():
                 continue
             score = np.where(ok, 1.0 - np.abs(da - dbb) / window_db, 0.0)
+            # A clash matters more where both are loud: weight by the quieter
+            # source's level relative to the loudest band of the whole mix.
+            level_w = 10.0 ** ((np.minimum(da, dbb) - float(np.max(loudest))) / 20.0)
             # group contiguous contested bands
             i = 0
             while i < ok.size:
@@ -161,7 +164,7 @@ def masking(sources: Dict[str, np.ndarray], floor_db: float = -60.0, window_db: 
                 j = i
                 while j + 1 < ok.size and ok[j + 1]:
                     j += 1
-                k = i + int(np.argmax(score[i:j + 1]))
+                k = i + int(np.argmax((score * level_w)[i:j + 1]))
                 quieter = a if da[k] < dbb[k] else b
                 louder = b if quieter == a else a
                 z = zone(thirds.CENTRES[k])
@@ -169,9 +172,10 @@ def masking(sources: Dict[str, np.ndarray], floor_db: float = -60.0, window_db: 
                     "pair": [a, b], "bands": [thirds.NOMINAL[i] + " Hz", thirds.NOMINAL[j] + " Hz"],
                     "focus_hz": round(float(thirds.CENTRES[k]), 0), "zone": z["zone"],
                     "level_db": {a: round(float(da[k]), 1), b: round(float(dbb[k]), 1)},
-                    "severity": round(float(np.sum(score[i:j + 1])), 2),
-                    "hint": ("carve %s by 2-4 dB around %s Hz (or sidechain it to %s); keep %s's fundamental there"
-                             % (quieter, thirds.NOMINAL[k], louder, louder)),
+                    "severity": round(float(np.sum((score * level_w)[i:j + 1])), 2),
+                    "hint": ("carve %s by 2-4 dB around %s Hz (or sidechain it to %s); keep %s's %s there"
+                             % (quieter, thirds.NOMINAL[k], louder, louder,
+                                "fundamental" if thirds.CENTRES[k] < 500 else "detail")),
                 })
                 i = j + 1
     out.sort(key=lambda m: -m["severity"])
