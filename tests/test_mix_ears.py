@@ -385,3 +385,11 @@ def test_max_patch_generator_is_consistent(tmp_path):
     assert fed == list(range(1, 1 + mixfeed.N_LEVELS + thirds.N_BANDS))
     committed = json.loads((pathlib.Path(__file__).parent.parent / "m4l" / "MixEars.maxpat").read_text())
     assert committed == json.loads(json.dumps(gen.build()))
+
+
+def test_silent_window_is_flagged():
+    from MCP_Server.mix_tools import _flags
+    base = {"peak_dbfs": None, "correlation_approx": 1.0, "crest_db": None, "balance_db": 0.0}
+    assert any(f.startswith("silence") for f in _flags(dict(base, rms_dbfs=-133.8)))
+    assert any(f.startswith("silence") for f in _flags(dict(base, rms_dbfs=None)))
+    assert not any(f.startswith("silence") for f in _flags(dict(base, rms_dbfs=-20.0)))

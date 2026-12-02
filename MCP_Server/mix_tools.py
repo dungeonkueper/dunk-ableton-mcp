@@ -83,8 +83,14 @@ async def _listen(feed, source: Optional[str], seconds: float) -> tuple:
     return name, frames
 
 
+SILENCE_DBFS = -80.0
+
+
 def _flags(s: Dict[str, Any]) -> List[str]:
     out = []
+    if s["rms_dbfs"] is None or s["rms_dbfs"] < SILENCE_DBFS:
+        out.append("silence (RMS below %d dBFS): is Live playing and does audio reach this track? "
+                   "Band levels and curves are only the noise floor" % SILENCE_DBFS)
     if s["peak_dbfs"] is not None and s["peak_dbfs"] > -1.0:
         out.append("peaks above -1 dBFS: risk of clipping / inter-sample overs")
     if s["correlation_approx"] is not None and s["correlation_approx"] < 0:
