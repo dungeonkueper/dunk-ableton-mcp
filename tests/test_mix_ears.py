@@ -433,3 +433,10 @@ def test_frame_with_sample_rate_sets_the_warping_correction():
     s44 = summarize(feed.window("Main", 10, since=0.0))
     s48 = summarize(feed.window("Main", 10, since=0.0), sr=48000.0)
     assert s44["band_db"][-1] != s48["band_db"][-1]
+
+
+def test_eq8_changes_use_live13_q_name():
+    from MCP_Server.ears import mixdoctor
+    moves = [{"type": "bell", "freq_hz": 250.0, "gain_db": -3.0, "q": 0.7}]
+    changes = mixdoctor.eq8_changes(moves, EQ_TYPES, q_name="Q")
+    assert changes["2 Q A"] == "0.70" and not any("Resonance" in k for k in changes)

@@ -341,7 +341,9 @@ def register_mix_tools(mcp, get_connection, registry=None):
             type_param = next((p for p in entry["parameters"] if p["name"] == "1 Filter Type A"), None)
             if type_param is None or not type_param.get("items"):
                 raise RegistryError("EQ Eight scan has no '1 Filter Type A' items")
-            changes = mixdoctor.eq8_changes(clean, type_param["items"], bands)
+            names = {p["name"] for p in entry["parameters"]}
+            q_name = "Q" if "1 Q A" in names else "Resonance"  # Live 13 renamed it
+            changes = mixdoctor.eq8_changes(clean, type_param["items"], bands, q_name=q_name)
             result = client.set_parameters(track_type, track_index, path, changes, dry_run)
             result["moves"] = clean
             return result

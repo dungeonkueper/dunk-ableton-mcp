@@ -216,8 +216,11 @@ def assign_bands(moves: List[Dict[str, Any]]) -> List[int]:
 
 
 def eq8_changes(moves: List[Dict[str, Any]], type_items: Sequence[str], bands: Optional[List[int]] = None,
-                channel: str = "A") -> Dict[str, Any]:
-    """Map moves to an EQ Eight changes dict for set_device_parameters_by_name."""
+                channel: str = "A", q_name: str = "Resonance") -> Dict[str, Any]:
+    """Map moves to an EQ Eight changes dict for set_device_parameters_by_name.
+
+    ``q_name``: "Resonance" up to Live 12, "Q" in Live 13 ("1 Q A").
+    """
     bands = bands or assign_bands(moves)
     changes: Dict[str, Any] = {}
     for n, m in zip(bands, moves):
@@ -228,7 +231,7 @@ def eq8_changes(moves: List[Dict[str, Any]], type_items: Sequence[str], bands: O
         changes[p % "Frequency"] = ("%.2f kHz" % (freq / 1000.0)) if freq >= 1000 else ("%.0f Hz" % freq)
         if m["type"] != "low_cut":
             changes[p % "Gain"] = "%.1f dB" % m["gain_db"]
-        changes[p % "Resonance"] = "%.2f" % m["q"]
+        changes[p % q_name] = "%.2f" % m["q"]
         m["eq_band"] = n
     return changes
 
