@@ -105,15 +105,22 @@ def encode_osc(address: str, args: List[Any]) -> bytes:
 # ------------------------------------------------------------------ store
 
 class Frame(object):
-    __slots__ = ("t", "levels", "bands")
+    __slots__ = ("t", "levels", "bands", "sr")
 
-    def __init__(self, t: float, levels: np.ndarray, bands: np.ndarray):
-        self.t, self.levels, self.bands = t, levels, bands
+    def __init__(self, t: float, levels: np.ndarray, bands: np.ndarray, sr: Optional[float] = None):
+        self.t, self.levels, self.bands, self.sr = t, levels, bands, sr
 
 
-def parse_frame(args: List[Any]) -> Tuple[str, np.ndarray, np.ndarray]:
-    if len(args) != N_ARGS or not isinstance(args[0], str):
-        raise ValueError("expected %d arguments (source, 6 levels, 31 bands), got %d" % (N_ARGS, len(args)))
+def parse_frame(args: List[Any]) -> Tuple[str, np.ndarray, np.ndarray, Optional[float]]:
+    """Source, levels, bands and (newer devices) the sample rate Live runs at."""
+    if len(args) not in (N_ARGS, N_ARGS + 1) or not isinstance(args[0], str):
+        raise ValueError("expected %d arguments (source, 6 levels, 31 bands[, sample rate]), got %d"
+                         % (N_ARGS, len(args)))
+    sr = None
+    if len(args) == N_ARGS + 1:
+        sr = float(args[-1])
+        sr = sr if 8000.0 <= sr <= 384000.0 else None  # 0 until dspstate~ reported
+        args = args[:-1]
     values = np.array([float(a) for a in args[1:]], dtype=np.float64)
     if not np.all(np.isfinite(values)) or np.any(values < 0):
         raise ValueError("levels must be finite and non-negative")
@@ -121,7 +128,7 @@ def parse_frame(args: List[Any]) -> Tuple[str, np.ndarray, np.ndarray]:
     name = args[0].strip()
     if len(name) >= 2 and name[0] == name[-1] == '"':
         name = name[1:-1].strip()
-    return name or "?", values[:N_LEVELS], values[N_LEVELS:]
+    return name or "?", values[:N_LEVELS], values[N_LEVELS:], sr
 
 
 class MixFeed(object):
@@ -138,11 +145,12 @@ class MixFeed(object):
         self.stats = {"packets": 0, "frames": 0, "rejected": 0, "last_error": None}
 
     # -- ingest
-    def add(self, source: str, levels: np.ndarray, bands: np.ndarray, t: Optional[float] = None) -> None:
+    def add(self, source: str, levels: np.ndarray, bands: np.ndarray, t: Optional[float] = None,
+            sr: Optional[float] = None) -> None:
         t = self.clock() if t is None else t
         with self._lock:
             q = self._frames.setdefault(source, deque())
-            q.append(Frame(t, levels, bands))
+            q.append(Frame(t, levels, bands, sr))
             while q and q[0].t < t - self.history_s:
                 q.popleft()
         self.stats["frames"] += 1
@@ -154,8 +162,8 @@ class MixFeed(object):
             for address, args in decode_packet(data):
                 if address != ADDRESS:
                     continue
-                source, levels, bands = parse_frame(args)
-                self.add(source, levels, bands, t)
+                source, levels, bands, sr = parse_frame(args)
+                self.add(source, levels, bands, t, sr)
                 added += 1
         except Exception as error:  # malformed packets are counted, never raised
             self.stats["rejected"] += 1
@@ -248,14 +256,17 @@ def _gated_lufs(blocks: List[float]) -> Optional[float]:
 LIVE_SR = float(os.environ.get("ABLETON_MCP_MIX_SR", "48000"))
 
 
-def summarize(frames: List[Frame], sr: float = LIVE_SR) -> Dict[str, Any]:
+def summarize(frames: List[Frame], sr: Optional[float] = None) -> Dict[str, Any]:
     """Average a window of frames into levels, approximate loudness and a band curve.
 
     ``sr`` is the sample rate Live runs at (only used to undo the filter
-    bank's warping near Nyquist; ABLETON_MCP_MIX_SR sets the default).
+    bank's warping near Nyquist). Default: what the device reported, else
+    ABLETON_MCP_MIX_SR, else 48000.
     """
     if not frames:
         raise ValueError("no frames in this window")
+    if sr is None:
+        sr = next((f.sr for f in reversed(frames) if f.sr), None) or LIVE_SR
     lv = np.array([f.levels for f in frames])
     bands = np.array([f.bands for f in frames]) ** 2 * thirds.bank_correction(sr)  # power per frame and band
     ms_l, ms_r = float(np.mean(lv[:, 0] ** 2)), float(np.mean(lv[:, 1] ** 2))
@@ -268,7 +279,7 @@ def summarize(frames: List[Frame], sr: float = LIVE_SR) -> Dict[str, Any]:
         # The spectrum only supplies the K-weighting gain (K-weighted power
         # over plain power of the same bands); the level comes from the
         # broadband L+R meters. That keeps the result independent of the
-        # filter bank's absolute gain, which differs between fffb~ and our
+        # filter bank's absolute gain, which differed between fffb~ and our
         # model of it (live white noise read ~6 dB too loud otherwise).
         chans = float(np.mean(lv[i0:i1, 0] ** 2 + lv[i0:i1, 1] ** 2))
         spec = np.mean(bands[i0:i1], axis=0)

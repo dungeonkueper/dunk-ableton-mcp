@@ -34,12 +34,13 @@ get_mix_analysis(seconds=8, target="techno-ref", against="before")   # did it he
 
 ## Measuring conventions
 
-* **Bands:** 31 bands, centres `1 kHz · 2^(k/3)` (≈20 Hz … 20 kHz), two-pole
-  band-pass resonators with Q 4.318 (1/3 octave), measured on the mid signal.
+* **Bands:** 31 bands, centres `1 kHz · 2^(k/3)` (≈20 Hz … 20 kHz), RBJ
+  band-pass biquads (`filtercoeff~` + `biquad~`) with Q 4.318 (1/3 octave), measured on the mid signal.
   Reference files are run through the same filter bank in Python
   (`MCP_Server/ears/thirds.py`), so live and file curves are comparable.
   The digital filters' warping near Nyquist is undone per band
-  (`bank_correction`); set `ABLETON_MCP_MIX_SR` if Live runs at 44.1 kHz.
+  (`bank_correction`); the device reports Live's sample rate with every frame (older builds: set
+  `ABLETON_MCP_MIX_SR` if Live runs at 44.1 kHz).
 * **Relative curve:** band power ÷ total power in dB. Loudness-independent, so
   a quiet mix and a mastered reference can be compared directly. Deviations are
   re-centred on their median.
@@ -93,8 +94,9 @@ the track renames the source. The server only listens on 127.0.0.1;
 Play pink noise through the master (e.g. a Simpler with a pink noise sample, or
 Operator's noise oscillator), then `get_mix_analysis(target="tilt:0")`: the
 relative curve should be flat within about ±1 dB (except below ~30 Hz if your
-noise has no deep sub). If the curve is clearly tilted or rippled, the `fffb~`
-arguments (count, base frequency, ratio, Q) need a look.
+noise has no deep sub). Then play a finished track in Live, save the same file
+with `save_reference_profile` and run `compare_to_reference` against it: the
+deviation should stay within about ±2 dB in every band.
 
 ## Without Max for Live
 
@@ -107,8 +109,10 @@ arguments (count, base frequency, ratio, Q) need a look.
 
 ## Not done yet
 
-* Not tested in Live/Max; the `fffb~` argument order and the name observer are
-  from documentation, not from a running device.
+* Live-tested 2026-12-02 with the earlier `fffb~` version (levels, loudness,
+  masking, name observer). The `filtercoeff~`/`biquad~` bank replaced it the
+  same day because `fffb~` leaked low frequencies into the top bands; the
+  new bank is not yet confirmed in Live.
 * No genre profiles are shipped; build them from reference tracks.
 * Suggestions are static EQ only (no dynamic EQ, compression or sidechain setup).
 * EQ Eight is not inserted automatically; filter-type names are matched loosely

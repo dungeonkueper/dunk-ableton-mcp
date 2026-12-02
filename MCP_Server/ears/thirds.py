@@ -1,11 +1,13 @@
 """1/3-octave filter bank shared by the live analyzer feed and file analysis.
 
 The Max for Live device (``m4l/MixEars.maxpat``) measures the mid signal
-with ``fffb~``: 31 two-pole band-pass resonators, unity gain at the centre,
-Q = 4.32 (a 1/3-octave bandwidth), centres ``1 kHz * 2^(k/3)`` from
-~19.7 Hz to ~19.8 kHz. :func:`filterbank_sos` builds the same filters (RBJ
-cookbook band-pass, 0 dB peak gain), so a reference file analysed here and
-the live feed from Live produce comparable curves.
+with 31 ``filtercoeff~ bandpass`` -> ``biquad~`` pairs: RBJ cookbook
+band-passes, 0 dB peak gain, Q = 4.32 (a 1/3-octave bandwidth), centres
+``1 kHz * 2^(k/3)`` from ~19.7 Hz to ~19.8 kHz. :func:`filterbank_sos`
+builds the same filters, so a reference file analysed here and the live
+feed from Live produce comparable curves. (``fffb~`` was used first and
+leaked so much low/mid energy into the top bands that music read up to
+28 dB too bright at 20 kHz.)
 
 Conventions
 -----------

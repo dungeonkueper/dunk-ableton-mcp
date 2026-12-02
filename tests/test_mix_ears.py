@@ -370,19 +370,21 @@ def test_max_patch_generator_is_consistent(tmp_path):
     patch = gen.build()["patcher"]
     boxes = {b["box"]["id"]: b["box"] for b in patch["boxes"]}
     texts = [b.get("text", "") for b in boxes.values()]
-    assert any(t.startswith("fffb~ 31 19.68") for t in texts)
+    assert sum(t == "filtercoeff~ bandpass" for t in texts) == thirds.N_BANDS
+    assert sum(t == "biquad~" for t in texts) == thirds.N_BANDS
+    assert "dspstate~" in texts
     assert "udpsend 127.0.0.1 %d" % mixfeed.DEFAULT_PORT in texts
     assert any(t == "prepend %s untitled" % mixfeed.ADDRESS for t in texts)
     pack = next(b for b in boxes.values() if b.get("text", "").startswith("pack "))
-    assert pack["numinlets"] == 1 + mixfeed.N_LEVELS + thirds.N_BANDS
+    assert pack["numinlets"] == 1 + mixfeed.N_LEVELS + thirds.N_BANDS + 1  # + sample rate
     for line in patch["lines"]:
         src, so = line["patchline"]["source"]
         dst, di = line["patchline"]["destination"]
         assert so < boxes[src]["numoutlets"] and di < boxes[dst]["numinlets"]
-    # every pack value inlet 1..37 is fed exactly once
+    # every pack value inlet 1..38 is fed exactly once
     fed = sorted(l["patchline"]["destination"][1] for l in patch["lines"]
                  if l["patchline"]["destination"][0] == pack["id"] and l["patchline"]["destination"][1] > 0)
-    assert fed == list(range(1, 1 + mixfeed.N_LEVELS + thirds.N_BANDS))
+    assert fed == list(range(1, 2 + mixfeed.N_LEVELS + thirds.N_BANDS))
     committed = json.loads((pathlib.Path(__file__).parent.parent / "m4l" / "MixEars.maxpat").read_text())
     assert committed == json.loads(json.dumps(gen.build()))
 
@@ -402,7 +404,8 @@ def test_lowest_band_is_named_sub_not_air():
 
 def test_quoted_source_name_from_max_is_unquoted():
     from MCP_Server.ears.mixfeed import parse_frame, N_ARGS
-    name, _, _ = parse_frame(['"6-Oracle Halo Dust Kit"'] + [0.0] * (N_ARGS - 1))
+    name, _, _, sr = parse_frame(['"6-Oracle Halo Dust Kit"'] + [0.0] * (N_ARGS - 1))
+    assert sr is None
     assert name == "6-Oracle Halo Dust Kit"
 
 
@@ -417,3 +420,16 @@ def test_loud_low_clash_outranks_quiet_high_clash():
     out = mixdoctor.masking({"Kick": kick, "Bass": bass})
     assert out[0]["focus_hz"] < 250
     assert "fundamental" in out[0]["hint"]
+
+
+def test_frame_with_sample_rate_sets_the_warping_correction():
+    from MCP_Server.ears.mixfeed import parse_frame, N_ARGS, MixFeed, summarize
+    _, _, _, sr = parse_frame(["Main"] + [0.1] * (N_ARGS - 1) + [44100.0])
+    assert sr == 44100.0
+    assert parse_frame(["Main"] + [0.1] * (N_ARGS - 1) + [0.0])[3] is None
+    feed = MixFeed()
+    for i in range(5):
+        feed.add("Main", np.full(6, 0.1), np.full(31, 0.01), t=float(i), sr=44100.0)
+    s44 = summarize(feed.window("Main", 10, since=0.0))
+    s48 = summarize(feed.window("Main", 10, since=0.0), sr=48000.0)
+    assert s44["band_db"][-1] != s48["band_db"][-1]

@@ -10,7 +10,12 @@ Signal flow (audio passes through unchanged):
     plugin~ -> plugout~
        L,R  -> average~ rms (rmsL, rmsR), peakamp~ (peakL, peakR)
        mid=(L+R)/2, side=(L-R)/2 -> average~ rms
-       mid  -> fffb~ 31 bands (1/3 octave, Q 4.318) -> average~ rms each
+       mid  -> 31 x (filtercoeff~ bandpass -> biquad~), 1/3 octave, Q 4.318
+               -> average~ rms each. These are the same RBJ band-pass biquads
+               the server uses for audio files, at whatever rate Live runs.
+               (fffb~ was used first; its bands let far too much low and mid
+               energy into the top bands: +28 dB at 20 kHz on real music.)
+    dspstate~ -> sample rate, sent as the last value of every frame
     metro 50 -> t b b: right outlet bangs every snapshot~/peakamp~ into the
        cold inlets of one pack, left outlet then bangs the pack
     pack -> prepend /mixears/frame <track name> -> udpsend 127.0.0.1 9881
@@ -43,7 +48,10 @@ IO = {
     "+~": (2, 1, ["signal"]),
     "-~": (2, 1, ["signal"]),
     "*~": (2, 1, ["signal"]),
-    "fffb~": (1, N_BANDS, ["signal"] * N_BANDS),
+    "filtercoeff~": (3, 5, ["signal"] * 5),
+    "biquad~": (6, 1, ["signal"]),
+    "dspstate~": (1, 4, ["int", "float", "int", "int"]),
+    "loadbang": (1, 1, ["bang"]),
     "metro": (2, 1, ["bang"]),
     "t": (1, 2, ["bang", "bang"]),
     "pack": (38, 1, [""]),
@@ -131,7 +139,8 @@ def build():
 
     # Slot 0 is a dummy: the hot inlet only ever receives the bang, so the
     # list goes out once per tick, after every meter has updated its slot.
-    pack = p.obj("pack " + " ".join(["0."] * (7 + N_BANDS)), 20, 700, w=1400)
+    # Slot 38 holds the sample rate (cold, set by dspstate~).
+    pack = p.obj("pack " + " ".join(["0."] * (8 + N_BANDS)), 20, 700, w=1400)
     p.connect(trig, 0, pack, 0)  # left outlet fires last: output the list
 
     def meter(sig_src, sig_outlet, inlet, x, y, kind="rms"):
@@ -160,10 +169,29 @@ def build():
     meter(mid, 0, 5, 420, 250)             # rms mid
     meter(side, 0, 6, 520, 250)            # rms side
 
-    bank = p.obj("fffb~ %d %.4f %.6f %.4f" % (N_BANDS, BASE_HZ, RATIO, Q), 620, 360, w=780)
-    p.connect(mid, 0, bank, 0)
+    # Filter settings go in once the device (or the pasted patch) is loaded.
+    lb = p.obj("loadbang", 1100, 100)
+    init = p.obj("t b", 1100, 130)
+    p.connect(lb, 0, init, 0)
+    p.connect(dev, 0, init, 0)
     for k in range(N_BANDS):
-        meter(bank, k, 7 + k, 620 + (k % 16) * 50, 420 + (k // 16) * 90)
+        x = 620 + (k % 16) * 50
+        y = 330 + (k // 16) * 200
+        fc = BASE_HZ * RATIO ** k
+        coeff = p.obj("filtercoeff~ bandpass", x, y + 30, w=48)
+        for inlet, value in ((0, "%.4f" % fc), (1, "1."), (2, "%.4f" % Q)):
+            m = p.msg(value, x, y)
+            p.connect(init, 0, m, 0)
+            p.connect(m, 0, coeff, inlet)
+        bq = p.obj("biquad~", x, y + 60, w=48)
+        p.connect(mid, 0, bq, 0)
+        for c in range(5):
+            p.connect(coeff, c, bq, 1 + c)
+        meter(bq, 0, 7 + k, x, y + 90)
+
+    dsp = p.obj("dspstate~", 1100, 160)
+    p.connect(init, 0, dsp, 0)
+    p.connect(dsp, 1, pack, 7 + N_BANDS)
 
     # Drop the dummy slot, prefix address + track name, send.
     strip = p.obj("zl slice 1", 20, 740)
