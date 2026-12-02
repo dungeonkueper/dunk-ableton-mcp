@@ -343,7 +343,7 @@ def test_v2_does_not_shadow_upstream_commands(rs):
 
 
 def test_version_is_2(rs):
-    assert rs.SCRIPT_VERSION == "2.0.0+dunk.2"
+    assert rs.SCRIPT_VERSION == "2.0.0+dunk.3"
 
 
 @pytest.mark.parametrize("value,expected", [
