@@ -261,13 +261,17 @@ def summarize(frames: List[Frame], sr: float = LIVE_SR) -> Dict[str, Any]:
     band_power = np.mean(bands, axis=0)
 
     def loud(i0: int, i1: int) -> Optional[float]:
-        # K-weighted power of the mid signal from its spectrum, scaled to the
-        # L+R channel sum (assumes the side signal has a similar spectrum).
+        # The spectrum only supplies the K-weighting gain (K-weighted power
+        # over plain power of the same bands); the level comes from the
+        # broadband L+R meters. That keeps the result independent of the
+        # filter bank's absolute gain, which differs between fffb~ and our
+        # model of it (live white noise read ~6 dB too loud otherwise).
         chans = float(np.mean(lv[i0:i1, 0] ** 2 + lv[i0:i1, 1] ** 2))
-        mid = float(np.mean(lv[i0:i1, 4] ** 2))
-        if mid <= 1e-20:
+        spec = np.mean(bands[i0:i1], axis=0)
+        plain = float(np.sum(spec)) / thirds.NOISE_GAIN
+        if plain <= 1e-20:
             return None
-        p = thirds.k_weighted_power(np.mean(bands[i0:i1], axis=0)) * chans / mid
+        p = thirds.k_weighted_power(spec) / plain * chans
         return None if p <= 1e-20 else -0.691 + 10.0 * math.log10(p)
 
     # 400 ms blocks with 75 % overlap, by timestamp.
