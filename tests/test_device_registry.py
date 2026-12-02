@@ -322,3 +322,31 @@ def test_scan_survives_live_runtime_errors_on_optional_properties(live):
     rec = scan["parameters"][-1]
     assert rec["name"] == "Filter Type" and "default" not in rec
     assert rec["value_items"] == ["Lowpass", "Highpass"]
+
+
+def test_rounded_linear_display_is_inverted_exactly():
+    # Wavetable "Osc 1 Transp": raw -24..24, display rounded to whole semitones.
+    # 33 samples are 1.5 st apart, so the curve is a staircase; "+7 st" must be 7.0.
+    from MCP_Server.device_registry import curve_to_raw
+    curve = [[-24 + 1.5 * k, float(round(-24 + 1.5 * k))] for k in range(33)]
+    assert curve_to_raw(curve, "st", 7.0) == pytest.approx(7.0)
+    assert curve_to_raw(curve, "st", -13.0) == pytest.approx(-13.0)
+    # Detune: raw 0..1, display -50..50 ct rounded
+    detune = [[k / 32.0, float(round(-50 + 100 * k / 32.0))] for k in range(33)]
+    assert curve_to_raw(detune, "ct", -12.0) == pytest.approx(0.38)
+    # a real curve (filter frequency) is not mistaken for a line
+    freq = [[k / 32.0, 20.0 * 1000.0 ** (k / 32.0)] for k in range(33)]
+    assert curve_to_raw(freq, "Hz", 800.0) == pytest.approx(math.log(40) / math.log(1000), abs=0.01)
+
+
+def test_retry_on_replaced_device_reports_the_new_plan(live):
+    # Live test: Auto Filter at the slot replaced by Saturator; the write went to
+    # Saturator's Dry/Wet but the reported plan still named Auto Filter's index.
+    client = RegistryClient(live.send, live.registry)
+    client.set_parameters("track", 0, [0], {"Filter Res": 0.3})
+    other = make_device(); other.class_name = "OtherDevice"
+    other.parameters.insert(1, FakeParam("Extra", 0.0))
+    live.track.devices[0] = other
+    out = client.set_parameters("track", 0, [0], {"Filter Res": 0.6})
+    assert out["retried_after"] and out["device"] == "OtherDevice"
+    assert out["plan"][0]["index"] == out["changed"][0]["parameter_index"] == 3
