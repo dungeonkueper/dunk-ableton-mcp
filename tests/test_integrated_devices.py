@@ -67,3 +67,13 @@ def test_nested_rack_paths_and_bounds(setup):
     with pytest.raises(ValueError): inst._resolve_device({'device_path':[0]*11})
     result=inst._cmd_get_rack({})
     assert result['chains'][0]['devices'][0]['device_path']==[0,0,0]
+
+
+def test_display_between_rounded_steps_takes_nearest(setup):
+    rs, inst, dev, p, args = setup
+    # EQ Eight shows "10.1 kHz" above 10 kHz: 10080 Hz is not a display step.
+    p.min, p.max = 0.0, 20.0
+    p.str_for_value = lambda value: '%.1f kHz' % value
+    v = inst._value_for_display(p, '10080 Hz')
+    assert p.str_for_value(v) == '10.1 kHz'
+    with pytest.raises(ValueError, match='outside'): inst._value_for_display(p, '25 kHz')

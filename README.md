@@ -363,6 +363,10 @@ The system uses a simple JSON-based protocol over TCP sockets:
 
 ### Fork changelog (dungeonkueper/dunk-ableton-mcp)
 
+**Remote Script 2.0.0+dunk.4** (device registry prototype, PR #5)
+
+- Display values between two of Live's display steps (e.g. 10080 Hz where EQ Eight shows "10.1 kHz") resolve to the nearest step instead of failing as ambiguous.
+
 **Remote Script 2.0.0+dunk.3** (device registry prototype, PR #5)
 
 - `scan_device` / `set_device_parameters` for the device registry (see `docs/device-registry.md`).

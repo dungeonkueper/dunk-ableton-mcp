@@ -41,7 +41,7 @@ EXPECTED_COMMAND_ERRORS = (ValueError, IndexError)
 
 # Bumped whenever the TCP command surface changes; the MCP server compares
 # this to EXPECTED_REMOTE_SCRIPT_VERSION.
-SCRIPT_VERSION = "2.0.0+dunk.3"
+SCRIPT_VERSION = "2.0.0+dunk.4"
 PROTOCOL_VERSION = 1
 
 # 2.0 commands: name -> (handler method, modifies Live). They run through the
@@ -1917,7 +1917,13 @@ class AbletonMCP(ControlSurface):
         # The display is rounded (e.g. "8.00 kHz"), so the midpoint can sit just
         # below a step; take whichever bracket end reads closest to the target.
         value = min((low, (low + high) / 2, high), key=lambda v: abs(read(v) - target))
-        if abs(read(value) - target) > max(1e-6, abs(target) * .001):
+        # A value between two display steps ("10080 Hz" where Live shows
+        # "10.1 kHz") takes the nearest step: allow half the display resolution.
+        shown = str(param.str_for_value(value))
+        digits = re.search(r"\.(\d+)", shown)
+        scale = 1000.0 if re.search(r"khz", shown, re.I) else (.001 if re.search(r"(?<![a-z])ms", shown, re.I) else 1.0)
+        step = (10.0 ** -len(digits.group(1)) if digits else 1.0) * scale
+        if abs(read(value) - target) > max(1e-6, abs(target) * .001, step / 2 + 1e-9):
             raise ValueError("Display value cannot be resolved without ambiguity")
         return value
 
