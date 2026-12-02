@@ -41,7 +41,7 @@ EXPECTED_COMMAND_ERRORS = (ValueError, IndexError)
 
 # Bumped whenever the TCP command surface changes; the MCP server compares
 # this to EXPECTED_REMOTE_SCRIPT_VERSION.
-SCRIPT_VERSION = "2.0.0+dunk.2"
+SCRIPT_VERSION = "2.0.0+dunk.3"
 PROTOCOL_VERSION = 1
 
 # 2.0 commands: name -> (handler method, modifies Live). They run through the
@@ -224,6 +224,24 @@ def values_equal(left, right):
     return same_live_object(left, right)
 
 
+def readback_matches(owner, attr, actual, expected):
+    """values_equal, plus: a device parameter that Live snapped to its own
+    resolution (Wavetable transpose to whole semitones, Operator's
+    "Lev < Vel" to whole percent) counts as written when it shows the same
+    display text as the requested value."""
+    if values_equal(actual, expected):
+        return True
+    if attr != "value" or isinstance(actual, bool) or isinstance(expected, bool):
+        return False
+    formatter = getattr(owner, "str_for_value", None)
+    if not callable(formatter):
+        return False
+    try:
+        return str(formatter(actual)) == str(formatter(expected))
+    except Exception:
+        return False
+
+
 def preflight_changes(changes):
     if not isinstance(changes, (list, tuple)) or len(changes) > MAX_MUTATION_FIELDS:
         raise ValueError("Mutation has too many fields")
@@ -249,7 +267,7 @@ def apply_changes(changes):
         for owner, attr, old, value in snapshots:
             attempted.append((owner, attr, old))
             setattr(owner, attr, value)
-            if not values_equal(getattr(owner, attr), value):
+            if not readback_matches(owner, attr, getattr(owner, attr), value):
                 raise ValueError("Readback mismatch for " + attr)
     except Exception as error:
         failures = []
@@ -2410,7 +2428,7 @@ class AbletonMCP(ControlSurface):
                     if state["error"]:
                         raise state["error"]
                     for owner, attr, old, value in snapshots:
-                        if not values_equal(getattr(owner, attr), value):
+                        if not readback_matches(owner, attr, getattr(owner, attr), value):
                             raise ValueError("Readback mismatch for " + attr)
                     return report() if report else {"changed_fields": len(snapshots), "verified": True}
                 except Exception as error:

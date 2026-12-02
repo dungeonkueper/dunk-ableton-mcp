@@ -354,3 +354,21 @@ def test_retry_on_replaced_device_reports_the_new_plan(live):
     out = client.set_parameters("track", 0, [0], {"Filter Res": 0.6})
     assert out["retried_after"] and out["device"] == "OtherDevice"
     assert out["plan"][0]["index"] == out["changed"][0]["parameter_index"] == 3
+
+
+def test_value_snapped_by_live_to_the_same_display_is_accepted(live):
+    # Live 13: Operator "Osc-A Lev < Vel" (raw -100..100, shown in whole %)
+    # stores whole numbers; "0 %" resolved to -0.49 and read back as 0.0,
+    # which failed the batch with "Readback mismatch for value".
+    class Snapping(FakeParam):
+        def __setattr__(self, name, value):
+            if name == "value" and getattr(self, "_ready", False):
+                value = float(round(value))
+            object.__setattr__(self, name, value)
+
+    p = Snapping("Lev < Vel", 50.0, -100, 100, fmt=lambda v: "%d %%" % round(v))
+    p._ready = True
+    live.device.parameters.append(p)
+    client = RegistryClient(live.send, live.registry)
+    out = client.set_parameters("track", 0, [0], {"Lev < Vel": "0 %"})
+    assert p.value == 0.0 and out["changed"][0]["display"] == "0 %"
