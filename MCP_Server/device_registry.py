@@ -147,6 +147,31 @@ def _monotonic(curve: list[list[float]]) -> int:
     return 0
 
 
+def _linear_inverse(points: list[tuple[float, float]], target: float) -> float | None:
+    """Exact inverse for displays that are a straight line of the raw value.
+
+    Live rounds many displays (Wavetable's "Osc 1 Transp" shows whole
+    semitones), so neighbouring samples form a staircase and plain
+    interpolation lands between steps: "+7 st" became 6.75. When every
+    sample lies within half a display step of the line through the end
+    points, the line is the mapping and is inverted directly.
+    """
+    if len(points) < 3:
+        return None
+    (r0, n0), (r1, n1) = points[0], points[-1]
+    if r1 == r0 or n1 == n0:
+        return None
+    slope = (n1 - n0) / (r1 - r0)
+    steps = [abs(b - a) for (_, a), (_, b) in zip(points, points[1:]) if b != a]
+    resolution = min(steps) if steps else 0.0
+    tolerance = max(0.5 * resolution, abs(n1 - n0) * 1e-6)
+    if any(abs(n0 + slope * (r - r0) - n) > tolerance + 1e-9 for r, n in points):
+        return None
+    if resolution > abs(n1 - n0) / 4.0:  # too coarse to tell a line from a curve
+        return None
+    return r0 + (target - n0) / slope
+
+
 def curve_to_raw(curve: list[list[float]], unit: str, target: float) -> float:
     """Approximate raw value for a display number by interpolating the curve.
 
@@ -158,6 +183,9 @@ def curve_to_raw(curve: list[list[float]], unit: str, target: float) -> float:
                 return raw
         raise RegistryError("This parameter has no %s position" % ("-inf dB" if target < 0 else "inf"))
     points = [(r, n) for r, n in curve if math.isfinite(n)]
+    linear = _linear_inverse(points, target)
+    if linear is not None:
+        return linear
     for (r0, n0), (r1, n1) in zip(points, points[1:]):
         lo, hi = min(n0, n1), max(n0, n1)
         if lo <= target <= hi:
@@ -600,11 +628,15 @@ class RegistryClient:
                        dry_run: bool = False) -> dict[str, Any]:
         entry, location, info = self.ensure(track_type, track_index, path)
         planned = self.plan(entry, changes)
-        summary = [{"parameter": c["expected_name"], "index": c["parameter_index"],
-                    "requested": c["requested"]["value"],
-                    "send": c.get("display_value", c.get("value")),
-                    "estimated_raw": c.get("estimated_value"), "approximate": c["approximate"]}
-                   for c in planned]
+
+        def summarize(planned):
+            return [{"parameter": c["expected_name"], "index": c["parameter_index"],
+                     "requested": c["requested"]["value"],
+                     "send": c.get("display_value", c.get("value")),
+                     "estimated_raw": c.get("estimated_value"), "approximate": c["approximate"]}
+                    for c in planned]
+
+        summary = summarize(planned)
         if dry_run:
             return {"dry_run": True, "device": entry["class_name"], "registry_key": entry["key"],
                     "plan": summary, "scans": info["scans"]}
@@ -631,6 +663,7 @@ class RegistryClient:
                 info["scans"] += more["scans"]
                 info["retried_after"] = code
                 planned = self.plan(entry, changes)
+                summary = summarize(planned)
         out = {"device": entry["class_name"], "registry_key": entry["key"], "plan": summary,
                "changed": result.get("changed", result), "scans": info["scans"]}
         if "retried_after" in info:
