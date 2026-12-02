@@ -746,7 +746,9 @@ class Installer:
             raise InstallError(f"{ref} has no {SCRIPT_SOURCE}/__init__.py; not switching.")
         if uv and not self.args.no_sync:
             print("Running uv sync ...")
-            cmd = [uv, "sync", "--quiet"]
+            # All extras: the mix tools need numpy/scipy/soundfile ("analysis"),
+            # and a plain sync removes them again after a manual install.
+            cmd = [uv, "sync", "--quiet", "--all-extras"]
             if (target_dir / "uv.lock").is_file():
                 cmd.append("--frozen")  # install exactly the committed lock, never rewrite it
             proc = subprocess.run(cmd, cwd=str(target_dir))
