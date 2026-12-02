@@ -502,10 +502,15 @@ def worktree_commit(d: Path) -> Optional[str]:
     return run_git(["rev-parse", "HEAD"], cwd=d, check=False) or None
 
 
-def worktree_dirty(d: Path) -> bool:
+def worktree_changed_files(d: Path) -> List[str]:
     # uv.lock is ignored: `uv sync`/`uv run` may rewrite it; it is reset on update.
-    return bool(run_git(["status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude)uv.lock"],
-                        cwd=d, check=False))
+    out = run_git(["status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude)uv.lock"],
+                  cwd=d, check=False)
+    return [line[3:] for line in out.splitlines() if line.strip()]
+
+
+def worktree_dirty(d: Path) -> bool:
+    return bool(worktree_changed_files(d))
 
 
 # --------------------------------------------------------------------------
@@ -604,9 +609,12 @@ class Installer:
         have_dir = target_dir.is_dir()
         old_commit = worktree_commit(target_dir) if have_dir else None
         if have_dir and not switch_only and worktree_dirty(target_dir):
+            changed = worktree_changed_files(target_dir)
             raise InstallError(
-                f"{target_dir} has local changes. Commit/stash them there or use --switch {slug} "
-                "to activate it without updating."
+                f"{target_dir} has local changes ({', '.join(changed[:5])}). Commit/stash them there "
+                f"or use --switch {slug} to activate it without updating. If you did not edit them, "
+                "an earlier update could not replace them while Live was running: close Live, run "
+                f"`git -C \"{target_dir}\" checkout -- .` and then this command again."
             )
 
         # Nothing is written before the confirmation, not even the git cache:
@@ -724,6 +732,16 @@ class Installer:
             elif old_commit != commit:
                 run_git(["checkout", "--quiet", "--", "uv.lock"], cwd=target_dir, check=False)
                 run_git(["checkout", "--quiet", "--detach", commit], cwd=target_dir)
+            if worktree_dirty(target_dir):
+                # Git on Windows cannot replace a file another program holds
+                # open (e.g. Live and the Remote Script) and may still exit 0,
+                # leaving the old file behind under the new commit.
+                stale = worktree_changed_files(target_dir)
+                raise InstallError(
+                    f"Could not update {', '.join(stale[:5])} in {display(target_dir)}: "
+                    "probably in use. Close Ableton Live and run the same command again; "
+                    f"still on {cur or 'nothing'}."
+                )
         if not (target_dir / SCRIPT_SOURCE / "__init__.py").is_file():
             raise InstallError(f"{ref} has no {SCRIPT_SOURCE}/__init__.py; not switching.")
         if uv and not self.args.no_sync:

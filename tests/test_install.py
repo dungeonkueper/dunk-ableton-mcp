@@ -400,3 +400,36 @@ def test_claude_config_in_claude_data_folder(tmp_path, monkeypatch):
     (d / "claude_desktop_config.json").write_text("{}")
     (tmp_path / "Local" / "SomethingElse").mkdir()
     assert inst.choose_claude_config(None, True) == d / "claude_desktop_config.json"
+
+
+def test_update_that_leaves_a_file_behind_is_reported(env, monkeypatch, capsys):
+    # Windows: git cannot replace a file Live holds open and may still exit 0.
+    assert env.run("--ref", "v2.0") == 0
+    d = env.dunk / "versions" / "v2.0"
+    script = d / "AbletonMCP_Remote_Script" / "__init__.py"
+    old_text = script.read_text()
+    git(env.repo, "checkout", "-q", "v2.0")
+    commit_version(env.repo, "2.0.1")
+
+    real_run_git = inst.run_git
+
+    def locked(args, cwd=None, check=True):
+        out = real_run_git(args, cwd=cwd, check=check)
+        if args[:3] == ["checkout", "--quiet", "--detach"]:
+            script.write_text(old_text)  # the file git could not replace
+        return out
+
+    monkeypatch.setattr(inst, "run_git", locked)
+    assert env.run("--ref", "v2.0") == 2
+    err = capsys.readouterr()
+    assert "Close Ableton Live" in err.out + err.err
+    assert state(env)["versions"]["v2.0"]["commit"] != inst.worktree_commit(d)  # not recorded as done
+    assert script_version(env) == "2.0.0"
+
+    monkeypatch.setattr(inst, "run_git", real_run_git)
+    assert env.run("--ref", "v2.0") == 2  # stale file now shows up as a local change, with the fix
+    err = capsys.readouterr()
+    assert "checkout -- ." in err.out + err.err
+    git(d, "checkout", "--", ".")
+    assert env.run("--ref", "v2.0") == 0
+    assert script_version(env) == "2.0.1"
