@@ -15,7 +15,7 @@
    1500.0,
    900.0
   ],
-  "openinpresentation": 1,
+  "openinpresentation": 0,
   "default_fontsize": 12.0,
   "gridsize": [
    15.0,

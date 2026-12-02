@@ -95,7 +95,7 @@ class Patch(object):
             "appversion": {"major": 8, "minor": 6, "revision": 0, "architecture": "x64", "modernui": 1},
             "classnamespace": "box",
             "rect": [80.0, 80.0, 1500.0, 900.0],
-            "openinpresentation": 1,
+            "openinpresentation": 0,  # open in patching view so Ctrl+A copies every object
             "default_fontsize": 12.0,
             "gridsize": [15.0, 15.0],
             "boxes": self.boxes,

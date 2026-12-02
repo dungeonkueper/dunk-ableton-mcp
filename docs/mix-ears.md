@@ -76,9 +76,16 @@ the track renames the source. The server only listens on 127.0.0.1;
 
 1. In Live, drag **Max Audio Effect** (Audio Effects → Max for Live) onto the master track.
 2. Click the device's edit button to open the Max editor.
-3. In Max: *File → Open…* `m4l/MixEars.maxpat`, select all (Cmd/Ctrl+A), copy.
-4. Back in the device editor, delete the default `plugin~`/`plugout~`, paste.
+3. In Max: *File → Open…* `m4l/MixEars.maxpat`. Make sure it shows the
+   patching view (cables and all objects visible; toggle with Cmd/Ctrl+E or
+   the presentation button). Select all (Cmd/Ctrl+A), copy. Copying from the
+   presentation view only takes the two text lines.
+4. Back in the device editor, select all, delete, then paste. The pasted
+   patch brings its own `plugin~`/`plugout~`; keeping the default pair as
+   well would double the audio.
 5. *File → Save As…* `MixEars.amxd` (e.g. in your User Library), close the editor.
+   Delete the device and load the saved `MixEars.amxd` once, so it picks up
+   the track name (otherwise the source stays "untitled").
 6. Optional: drop more MixEars instances on tracks you want masking checks for.
 
 ### Calibrating (first test)
