@@ -29,7 +29,7 @@ MAX_GAIN_DB = 6.0
 _TOL_SCALE = np.where(thirds.CENTRES < 40, 2.0, np.where(thirds.CENTRES > 12500, 1.6, 1.0))
 
 PROBLEM_ZONES = [
-    (20, 60, "sub", "rumble / sub weight"),
+    (0, 60, "sub", "rumble / sub weight"),  # exact 20 Hz centre is 19.7 Hz
     (60, 160, "bass", "boom / punch"),
     (160, 500, "low_mid", "mud / body"),
     (500, 1600, "mid", "boxiness / honk"),

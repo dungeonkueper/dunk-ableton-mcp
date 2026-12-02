@@ -393,3 +393,8 @@ def test_silent_window_is_flagged():
     assert any(f.startswith("silence") for f in _flags(dict(base, rms_dbfs=-133.8)))
     assert any(f.startswith("silence") for f in _flags(dict(base, rms_dbfs=None)))
     assert not any(f.startswith("silence") for f in _flags(dict(base, rms_dbfs=-20.0)))
+
+
+def test_lowest_band_is_named_sub_not_air():
+    from MCP_Server.ears import mixdoctor, thirds
+    assert mixdoctor.zone(float(thirds.CENTRES[0]))["zone"] == "sub"
