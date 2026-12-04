@@ -41,7 +41,7 @@ EXPECTED_COMMAND_ERRORS = (ValueError, IndexError)
 
 # Bumped whenever the TCP command surface changes; the MCP server compares
 # this to EXPECTED_REMOTE_SCRIPT_VERSION.
-SCRIPT_VERSION = "2.0.0+dunk.2"
+SCRIPT_VERSION = "2.0.0+dunk.4"
 PROTOCOL_VERSION = 1
 
 # 2.0 commands: name -> (handler method, modifies Live). They run through the
@@ -141,6 +141,26 @@ INTEGRATION_COMMANDS = {
     "get_mixer_state": ("_cmd_get_mixer_state", False),
     "set_track_mixer": ("_cmd_set_track_mixer", True),
 }
+# Device registry (fork prototype): a read-only scan that the MCP server caches
+# locally per device class + Live version, and one guarded batch write.
+REGISTRY_COMMANDS = {
+    "scan_device": ("_cmd_scan_device", False),
+    "set_device_parameters": ("_cmd_set_device_parameters", True),
+}
+INTEGRATION_COMMANDS.update(REGISTRY_COMMANDS)
+MAX_SCAN_PARAMETERS = 512
+MAX_SCAN_SAMPLE_POINTS = 33
+MAX_SCAN_STR_CALLS = 8192
+MAX_SCAN_VALUE_ITEMS = 128
+MAX_BATCH_PARAMETER_CHANGES = 64
+
+
+def _live_attr(obj, name, fallback):
+    """getattr that also survives Live's RuntimeError for unavailable properties."""
+    try:
+        return getattr(obj, name, fallback)
+    except Exception:
+        return fallback
 INTEGRATION_COMMANDS.update(V2_COMMANDS)
 SCRIPT_CAPABILITIES += sorted(INTEGRATION_COMMANDS)
 
@@ -204,6 +224,24 @@ def values_equal(left, right):
     return same_live_object(left, right)
 
 
+def readback_matches(owner, attr, actual, expected):
+    """values_equal, plus: a device parameter that Live snapped to its own
+    resolution (Wavetable transpose to whole semitones, Operator's
+    "Lev < Vel" to whole percent) counts as written when it shows the same
+    display text as the requested value."""
+    if values_equal(actual, expected):
+        return True
+    if attr != "value" or isinstance(actual, bool) or isinstance(expected, bool):
+        return False
+    formatter = getattr(owner, "str_for_value", None)
+    if not callable(formatter):
+        return False
+    try:
+        return str(formatter(actual)) == str(formatter(expected))
+    except Exception:
+        return False
+
+
 def preflight_changes(changes):
     if not isinstance(changes, (list, tuple)) or len(changes) > MAX_MUTATION_FIELDS:
         raise ValueError("Mutation has too many fields")
@@ -229,7 +267,7 @@ def apply_changes(changes):
         for owner, attr, old, value in snapshots:
             attempted.append((owner, attr, old))
             setattr(owner, attr, value)
-            if not values_equal(getattr(owner, attr), value):
+            if not readback_matches(owner, attr, getattr(owner, attr), value):
                 raise ValueError("Readback mismatch for " + attr)
     except Exception as error:
         failures = []
@@ -1876,8 +1914,16 @@ class AbletonMCP(ControlSurface):
             middle = (low + high) / 2
             if (read(middle) < target) == increasing: low = middle
             else: high = middle
-        value = (low + high) / 2
-        if abs(read(value) - target) > max(1e-6, abs(target) * .001):
+        # The display is rounded (e.g. "8.00 kHz"), so the midpoint can sit just
+        # below a step; take whichever bracket end reads closest to the target.
+        value = min((low, (low + high) / 2, high), key=lambda v: abs(read(v) - target))
+        # A value between two display steps ("10080 Hz" where Live shows
+        # "10.1 kHz") takes the nearest step: allow half the display resolution.
+        shown = str(param.str_for_value(value))
+        digits = re.search(r"\.(\d+)", shown)
+        scale = 1000.0 if re.search(r"khz", shown, re.I) else (.001 if re.search(r"(?<![a-z])ms", shown, re.I) else 1.0)
+        step = (10.0 ** -len(digits.group(1)) if digits else 1.0) * scale
+        if abs(read(value) - target) > max(1e-6, abs(target) * .001, step / 2 + 1e-9):
             raise ValueError("Display value cannot be resolved without ambiguity")
         return value
 
@@ -1895,6 +1941,115 @@ class AbletonMCP(ControlSurface):
                  else self._value_for_display(parameter, params["display_value"]))
         if getattr(parameter, "is_quantized", False) and value != int(value): raise ValueError("Quantized value must be an integer")
         return self._transaction([(parameter, "value", value)], lambda: self._parameter_report(parameter))
+
+    def _live_version(self):
+        try:
+            app = self.application()
+            return "%d.%d.%d" % (int(app.get_major_version()), int(app.get_minor_version()),
+                                 int(app.get_bugfix_version()))
+        except Exception:
+            return None
+
+    def _cmd_scan_device(self, params):
+        """Read-only parameter scan for the server-side device registry.
+
+        str_for_value() only formats a value; nothing is written. Continuous
+        parameters get evenly spaced (value, display) samples so the server can
+        learn units and real-unit ranges once and cache them.
+        """
+        if set(params) - {"track_index", "track_type", "device_path", "device_index", "sample_points"}:
+            raise ValueError("Unknown scan_device field")
+        points = params.get("sample_points", 0)
+        if isinstance(points, bool) or not isinstance(points, int) or not (points == 0 or 2 <= points <= MAX_SCAN_SAMPLE_POINTS):
+            raise ValueError("sample_points must be 0 or 2..%d" % MAX_SCAN_SAMPLE_POINTS)
+        track, kind, index = self._resolve_track(params)
+        _, device, path = self._resolve_device(params)
+        parameters = list(device.parameters)
+        budget = [MAX_SCAN_STR_CALLS]
+        records = []
+        for i, param in enumerate(parameters[:MAX_SCAN_PARAMETERS]):
+            low, high = float(param.min), float(param.max)
+            quantized = bool(getattr(param, "is_quantized", False))
+            rec = {"index": i, "name": str(param.name), "parameter_id": self._identity_for(param),
+                   "original_name": str(_live_attr(param, "original_name", param.name)),
+                   "min": low, "max": high, "is_quantized": quantized,
+                   "is_enabled": bool(getattr(param, "is_enabled", True))}
+            try:
+                rec["value"] = finite_number(param.value, "parameter value")
+            except ValueError:
+                rec["value"] = None
+            # Live raises RuntimeError (not AttributeError) for parameters
+            # without a default, e.g. Auto Filter's stepped ones.
+            default = _live_attr(param, "default_value", None)
+            if isinstance(default, (int, float)) and not isinstance(default, bool) and math.isfinite(default):
+                rec["default"] = float(default)
+            formatter = getattr(param, "str_for_value", None)
+            if quantized:
+                try:
+                    items = [str(item) for item in list(param.value_items)[:MAX_SCAN_VALUE_ITEMS]]
+                except Exception:
+                    items = []
+                rec["value_items"] = items
+            elif points and callable(formatter) and budget[0] >= points and high > low:
+                budget[0] -= points
+                rec["samples"] = [[low + (high - low) * k / float(points - 1),
+                                   str(formatter(low + (high - low) * k / float(points - 1)))] for k in range(points)]
+            if callable(formatter) and rec["value"] is not None:
+                try:
+                    rec["display"] = str(formatter(rec["value"]))
+                except Exception:
+                    pass
+            records.append(rec)
+        return {
+            "track_index": index, "track_type": kind, "target_id": self._identity_for(track),
+            "device_path": path, "device_id": self._identity_for(device),
+            "class_name": str(device.class_name),
+            "class_display_name": str(_live_attr(device, "class_display_name", device.class_name)),
+            "name": str(_live_attr(device, "name", "")), "live_version": self._live_version(),
+            "parameter_count": len(parameters), "parameters": records,
+            "parameters_truncated": len(parameters) > MAX_SCAN_PARAMETERS,
+            "samples_truncated": budget[0] < 0 or any(
+                points and not r["is_quantized"] and "samples" not in r and r["max"] > r["min"] for r in records),
+        }
+
+    def _cmd_set_device_parameters(self, params):
+        """Guarded batch write: every change is preflighted, then applied and
+        verified together (one command, so one undo step)."""
+        if set(params) - {"track_index", "track_type", "target_id", "expected_track_name", "device_path",
+                          "device_index", "device_id", "expected_class", "changes"}:
+            raise ValueError("Unknown device edit field")
+        track, device, path = self._resolve_device(params, True)
+        changes = params.get("changes")
+        if not isinstance(changes, list) or not changes or len(changes) > MAX_BATCH_PARAMETER_CHANGES:
+            raise ValueError("changes must be a list of 1..%d parameter changes" % MAX_BATCH_PARAMETER_CHANGES)
+        parameters = device.parameters
+        planned, seen = [], set()
+        for change in changes:
+            if not isinstance(change, dict) or set(change) - {"parameter_index", "parameter_id", "expected_name", "value", "display_value"}:
+                raise ValueError("Unknown parameter change field")
+            index = strict_index(change.get("parameter_index"), "parameter_index", len(parameters))
+            if index in seen:
+                raise ValueError("Parameter %d changed twice in one batch" % index)
+            seen.add(index)
+            parameter = parameters[index]
+            if change.get("parameter_id") is None and change.get("expected_name") is None:
+                raise CommandFailure("identity_required", "Give parameter_id or expected_name for each change")
+            self._check_identity(parameter, change.get("parameter_id"))
+            if change.get("expected_name") is not None and str(parameter.name) != change["expected_name"]:
+                raise CommandFailure("stale_target", "Parameter %d is no longer named %r" % (index, change["expected_name"]))
+            if not getattr(parameter, "is_enabled", True):
+                raise ValueError("Parameter %r is disabled" % str(parameter.name))
+            if ("value" in change) == ("display_value" in change):
+                raise ValueError("Give exactly one of value or display_value")
+            value = (finite_number(change["value"], "parameter", parameter.min, parameter.max) if "value" in change
+                     else self._value_for_display(parameter, change["display_value"]))
+            if getattr(parameter, "is_quantized", False) and value != int(value):
+                raise ValueError("Quantized value must be an integer")
+            planned.append((index, parameter, value))
+        def report():
+            return {"device_path": path, "device_id": self._identity_for(device), "class_name": str(device.class_name),
+                    "changed": [dict(self._parameter_report(p), parameter_index=i, name=str(p.name)) for i, p, _ in planned]}
+        return self._transaction([(p, "value", v) for _, p, v in planned], report)
 
     def _cmd_get_rack(self, params):
         _, rack, path = self._resolve_device(params)
@@ -2279,7 +2434,7 @@ class AbletonMCP(ControlSurface):
                     if state["error"]:
                         raise state["error"]
                     for owner, attr, old, value in snapshots:
-                        if not values_equal(getattr(owner, attr), value):
+                        if not readback_matches(owner, attr, getattr(owner, attr), value):
                             raise ValueError("Readback mismatch for " + attr)
                     return report() if report else {"changed_fields": len(snapshots), "verified": True}
                 except Exception as error:

@@ -363,6 +363,16 @@ The system uses a simple JSON-based protocol over TCP sockets:
 
 ### Fork changelog (dungeonkueper/dunk-ableton-mcp)
 
+**Remote Script 2.0.0+dunk.4** (device registry prototype, PR #5)
+
+- Display values between two of Live's display steps (e.g. 10080 Hz where EQ Eight shows "10.1 kHz") resolve to the nearest step instead of failing as ambiguous.
+
+**Remote Script 2.0.0+dunk.3** (device registry prototype, PR #5)
+
+- `scan_device` / `set_device_parameters` for the device registry (see `docs/device-registry.md`).
+- Parameter writes that Live snaps to its own resolution (e.g. whole semitones) count as written when Live shows the requested display value.
+- Optional Live properties that raise `RuntimeError` (e.g. `default_value` in Live 13) no longer abort a scan.
+
 **Remote Script 2.0.0+dunk.2** (based on upstream 1.9.0 + 1.9.0+dunk.1; update the Remote Script together with the server; Live 12 recommended)
 
 Upstream already covers mixer (`set_track_mixer`, incl. sends), transport and song settings (`get_transport`, `set_song_settings`, `stop_all_clips`, `jump_to_cue`), track/scene create/duplicate/delete/rename (`edit_structure`) and an undo step per command. 2.0 adds only what upstream lacks; all 2.0 commands go through upstream's main-thread queue, undo step and safety policy.
