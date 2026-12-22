@@ -313,6 +313,9 @@ Once the config file has been set on Claude, and the remote script is running in
 - Create clips directly in the Arrangement (MIDI with notes, or audio files)
 - Insert Live's own devices by name, without a browser search (Live 12.3+)
 - Read and set the Set's key and scale (Live 12 Scale Mode)
+- Set the Compressor's sidechain source, track monitoring and track colors (also by name prefix)
+- Warp whole songs to one tempo with the first downbeat on 1.1.1, or write warp markers by hand
+- Put grooves from the Groove Pool on clips
 
 ### Example Commands
 
@@ -335,6 +338,9 @@ Here are some examples of what you can ask Claude to do:
 | *"Put an 8-bar MIDI clip at bar 17 on the bass track and add an EQ Eight"* | |
 | *"Loop bars 9 to 16 and turn on punch in"* | |
 | *"Show me the filter automation in the lead clip"* | |
+| *"Duck the bass with the ghost kick, tapped Post FX"* | |
+| *"Warp the song on track 5 and give its stems the same grid"* | |
+| *"Put the extracted groove on all my MIDI clips"* | |
 
 ---
 
@@ -362,6 +368,15 @@ The system uses a simple JSON-based protocol over TCP sockets:
 - Always save your work before extensive experimentation
 
 ### Fork changelog (dungeonkueper/dunk-ableton-mcp)
+
+**Remote Script 2.1.0+dunk.1** (update the Remote Script together with the server). Details and limits: [docs/routing-warp-groove.md](docs/routing-warp-groove.md).
+
+- `get_device_routing` / `set_device_routing` (`routing`): sidechain source and tap point of a Compressor, ports of Max for Live devices. Live's API has no routing for other devices.
+- `set_track_monitoring` (`routing`): In, Auto or Off. `get_track_routing` now reports it.
+- `set_track_color` and `color_tracks_by_prefix`: LY violet, CL blue, DK orange, UT gray, or your own scheme.
+- `autowarp_clip`: measures tempo and first downbeat of a whole song and writes a straight warp grid, for stems too. Refuses songs without a steady tempo.
+- `get_warp_markers` / `set_warp_markers`: read, replace, add, remove and move warp markers of several clips in one undo step.
+- `get_groove_pool` / `set_clip_groove`: put a groove from the pool on MIDI or audio clips.
 
 **Remote Script 2.0.0+dunk.2** (based on upstream 1.9.0 + 1.9.0+dunk.1; update the Remote Script together with the server; Live 12 recommended)
 
