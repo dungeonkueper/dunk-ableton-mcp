@@ -7,7 +7,7 @@ Für Remote Script 2.1.0+dunk.1. Bisher ist alles nur gegen ein nachgebautes Liv
 ## 0. Vorbereitung
 
 - [ ] Alle Sets speichern, dann ein **neues, leeres Set** als `MCP-2.1-Test` anlegen.
-- [ ] Live schließen und den Branch installieren: `py "%USERPROFILE%\.dunk-ableton-mcp\install.py" --ref claude/project-thread-2b9qxo`
+- [ ] Live schließen und PR #10 installieren: `py "%USERPROFILE%\.dunk-ableton-mcp\install.py" --ref pr/10`
 - [ ] Analyse-Pakete nachinstallieren, falls PR #8 noch nicht dabei ist: `uv sync --frozen --all-extras --directory "%USERPROFILE%\.dunk-ableton-mcp\current"`
 - [ ] Live und Claude starten. *„Zeig mir die Remote-Script-Info.“* → `script_version` und `expected_version` sind `2.1.0+dunk.1`.
 - [ ] Spuren anlegen: MIDI `UT SC Kick`, MIDI `CL Bass`, Audio `LY Mix`, Audio `LY Drums`, Audio `UT PRINT`, Audio `Gesang` und einen Return `B HALL`. Auf `CL Bass` und auf `B HALL` je einen **Compressor**, auf `CL Bass` dahinter einen **Glue Compressor**.
@@ -71,6 +71,10 @@ Dafür einen Flow-Song als WAV (Mix und Drums-Stem) in Slot 1 von `LY Mix` und `
 | 6.1 | Rechtsklick auf den Drums-Clip → Extract Groove(s). *„Welche Grooves gibt es?“* | Name wie im Groove Pool | [ ] |
 | 6.2 | MIDI-Clip auf CL Bass anlegen. *„Leg den Groove auf den Clip.“* | Clip-Ansicht zeigt den Groove, das Timing ändert sich hörbar | [ ] |
 | 6.3 | Strg+Z | Clip ist wieder ohne Groove | [ ] |
+
+## Danach
+
+- [ ] Zurück zum vorherigen Stand (die Tools aus PR #5 und #6 sind in PR #10 nicht dabei): Live schließen, dann `py "%USERPROFILE%\.dunk-ableton-mcp\install.py" --rollback`
 
 ## Befunde
 
