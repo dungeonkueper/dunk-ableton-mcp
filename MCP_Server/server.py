@@ -26,6 +26,7 @@ V2_MODIFYING_COMMANDS = frozenset({
     "delete_return_track", "fire_scene", "set_scene_properties", "set_clip_properties", "edit_clip",
     "create_arrangement_clip", "delete_arrangement_clip", "insert_device",
     "set_scale", "set_transport", "transport_action", "undo", "redo",
+    "set_device_routing", "set_track_monitoring", "set_track_color", "set_warp_markers", "set_clip_groove",
 })
 
 # Configure logging
@@ -2434,6 +2435,9 @@ def record_audition(
 
 from .integration_tools import register_tools as _register_integration_tools
 _register_integration_tools(mcp, get_ableton_connection)
+
+from .liveset_tools import register_liveset_tools as _register_liveset_tools
+_register_liveset_tools(mcp, get_ableton_connection)
 
 
 @mcp.tool()
