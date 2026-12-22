@@ -41,14 +41,14 @@ EXPECTED_COMMAND_ERRORS = (ValueError, IndexError)
 
 # Bumped whenever the TCP command surface changes; the MCP server compares
 # this to EXPECTED_REMOTE_SCRIPT_VERSION.
-SCRIPT_VERSION = "2.0.0+dunk.2"
+SCRIPT_VERSION = "2.1.0+dunk.1"
 PROTOCOL_VERSION = 1
 
-# 2.0 commands: name -> (handler method, modifies Live). They run through the
+# 2.x commands: name -> (handler method, modifies Live). They run through the
 # same main-thread queue, undo step and safety policy as upstream's
 # INTEGRATION_COMMANDS. Upstream already covers set_track_mixer,
 # get_transport/set_song_settings and track/scene create/duplicate/delete
-# (edit_structure), so 2.0 only adds what upstream does not have.
+# (edit_structure), so 2.x only adds what upstream does not have.
 V2_COMMANDS = {
     "delete_return_track": ("_delete_return_track", True),
     "fire_scene": ("_fire_scene", True),
@@ -65,6 +65,15 @@ V2_COMMANDS = {
     "redo": ("_redo", True),
     "get_clip_automation": ("_get_clip_automation", False),
     "read_scale": ("_read_scale", False),
+    # 2.1
+    "get_device_routing": ("_get_device_routing", False),
+    "set_device_routing": ("_set_device_routing", True),
+    "set_track_monitoring": ("_set_track_monitoring", True),
+    "set_track_color": ("_set_track_color", True),
+    "get_warp_markers": ("_get_warp_markers", False),
+    "set_warp_markers": ("_set_warp_markers", True),
+    "get_groove_pool": ("_get_groove_pool", False),
+    "set_clip_groove": ("_set_clip_groove", True),
 }
 
 SCRIPT_CAPABILITIES = [
@@ -601,6 +610,17 @@ MONITORING_STATES = {"in": 0, "auto": 1, "off": 2}
 # Clip.warp_mode (5 is unused by Live)
 WARP_MODES = {"beats": 0, "tones": 1, "texture": 2, "re-pitch": 3,
               "complex": 4, "complex pro": 6}
+# Live refuses warp markers that mean a tempo outside this range.
+WARP_BPM_MIN, WARP_BPM_MAX = 5.0, 999.0
+# Two warp markers closer than this (seconds, beats) are the same marker.
+SAME_WARP_MARKER = (0.0002, 0.001)
+# Live lists one more, hidden marker 1/32 beat behind the last visible one. It
+# only holds the tempo after that marker and cannot be edited.
+HIDDEN_WARP_MARKER_BEATS = 0.04
+MAX_WARP_CLIPS = 32
+MAX_WARP_ROUNDS = 12
+# Groove.base
+GROOVE_BASES = ("1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32")
 NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 _FLATS = {"DB": 1, "EB": 3, "GB": 6, "AB": 8, "BB": 10, "CB": 11, "FB": 4}
 # Live's built-in scale names, used when Live.Song.get_all_scales_ordered()
@@ -660,6 +680,78 @@ def lookup_choice(name, value, choices):
         return choices[value.strip().lower()]
     raise ValueError("%s must be one of %s, got %s"
                      % (name, ", ".join(choices), _short_repr(value)))
+
+
+def warp_tempo(left, right):
+    """Tempo in BPM between two (sample_time, beat_time) markers, 0.0 if there is none."""
+    seconds, beats = right[0] - left[0], right[1] - left[1]
+    return 60.0 * beats / seconds if seconds else 0.0
+
+
+def warp_tempo_ok(left, right):
+    return WARP_BPM_MIN <= warp_tempo(left, right) <= WARP_BPM_MAX
+
+
+def split_hidden_warp_marker(markers):
+    """Return (visible markers, tempo after the last one) for Clip.warp_markers."""
+    markers = sorted(markers)
+    if len(markers) < 2:
+        return markers, None
+    tail = warp_tempo(markers[-2], markers[-1])
+    if markers[-1][1] - markers[-2][1] <= HIDDEN_WARP_MARKER_BEATS:
+        markers = markers[:-1]
+    return markers, tail
+
+
+def find_warp_marker(markers, wanted):
+    for marker in markers:
+        if (abs(marker[0] - wanted[0]) <= SAME_WARP_MARKER[0]
+                and abs(marker[1] - wanted[1]) <= SAME_WARP_MARKER[1]):
+            return marker
+    return None
+
+
+def check_warp_markers(markers, length_s=None):
+    """Raise ValueError if Live could not hold these (sample_time, beat_time) markers."""
+    if not markers:
+        raise ValueError("A warped clip needs at least one warp marker")
+    if markers[0][0] < 0 or (length_s is not None and markers[-1][0] > length_s + 1e-6):
+        raise ValueError("Warp markers must lie inside the sample (0 to %s s)"
+                         % ("its end" if length_s is None else "%.3f" % length_s))
+    for left, right in zip(markers, markers[1:]):
+        if right[0] <= left[0] or right[1] <= left[1]:
+            raise ValueError("A later sample_time needs a later beat_time: %.4f s = beat %.4f, "
+                             "%.4f s = beat %.4f" % (left + right))
+        if not warp_tempo_ok(left, right):
+            raise ValueError("%.1f BPM between beat %.4f and %.4f; Live allows %d to %d"
+                             % (warp_tempo(left, right), left[1], right[1], WARP_BPM_MIN, WARP_BPM_MAX))
+
+
+def next_warp_edits(current, wanted):
+    """The next edits on the way from ``current`` to ``wanted`` markers, [] when done.
+
+    Live takes a marker only if it fits between its neighbours, and whether it
+    lets go of the last one is not documented. So markers that are already
+    right stay, wrong ones are removed first, and if all are wrong, one of them
+    stays until the first new marker is in place.
+    """
+    right = [m for m in current if find_warp_marker(wanted, m)]
+    wrong = [m for m in current if m not in right]
+    if right or not current:
+        return ([("remove", m) for m in wrong]
+                or [("add", m) for m in wanted if not find_warp_marker(current, m)])
+    pairs = [(abs(new[0] - old[0]), old, new) for old in current for new in wanted
+             if warp_tempo_ok(old, new)]
+    if pairs:
+        _, keep, new = max(pairs)
+        last_step = ("add", new)
+    else:
+        # No new marker fits next to an old one: shift an old one onto the new grid.
+        keep = current[0]
+        tempo = warp_tempo(wanted[0], wanted[-1]) or 120.0
+        beat = wanted[0][1] + (keep[0] - wanted[0][0]) * tempo / 60.0
+        last_step = ("move", (keep[0], keep[1], beat - keep[1]))
+    return [("remove", m) for m in current if m != keep] or [last_step]
 
 
 def parse_root_note(value):
@@ -2110,6 +2202,8 @@ class AbletonMCP(ControlSurface):
             except (AttributeError, RuntimeError, ValueError) as error:
                 result[key] = None
                 result.setdefault("unavailable", {})[key] = str(error)
+        state = self._safe_attr(track, "current_monitoring_state", int)
+        result["monitoring"] = next((name for name, value in MONITORING_STATES.items() if value == state), None)
         return result
 
     def _cmd_get_track_routing(self, params):
@@ -3184,9 +3278,9 @@ class AbletonMCP(ControlSurface):
 
 
 
-    # ══ 2.0 command surface ══════════════════════════════════════════════
+    # ══ 2.x command surface ══════════════════════════════════════════════
     #
-    # Every 2.0 handler takes the raw params dict and is dispatched through
+    # Every 2.x handler takes the raw params dict and is dispatched through
     # INTEGRATION_COMMANDS, so it runs on Live's main thread inside the undo
     # step and safety check that _execute_command opens for every command.
 
@@ -3281,6 +3375,18 @@ class AbletonMCP(ControlSurface):
         return self._resolve_automation_clip(
             params.get("track_index"), params.get("clip_index"), location)
 
+    @staticmethod
+    def _write_clip_range(clip, start_key, start, end_key, end):
+        """Write a start/end pair; None leaves that side as it is."""
+        # Live rejects a start at or after the current end (and vice
+        # versa), so move whichever side keeps the range valid first.
+        writes = [(start_key, start), (end_key, end)]
+        if start is not None and end is not None and start >= float(getattr(clip, end_key)):
+            writes.reverse()
+        for key, value in writes:
+            if value is not None:
+                setattr(clip, key, value)
+
     def _set_clip_properties(self, params):
         track, clip = self._v2_clip(params)
         is_audio = bool(getattr(clip, "is_audio_clip", False))
@@ -3342,19 +3448,7 @@ class AbletonMCP(ControlSurface):
         for attr, value in simple + audio_only:
             setattr(clip, attr, value)
         for start_key, start, end_key, end in ranges:
-            # Live rejects a start at or after the current end (and vice
-            # versa), so move whichever side keeps the range valid first.
-            if start is not None and end is not None:
-                if start >= float(getattr(clip, end_key)):
-                    setattr(clip, end_key, end)
-                    setattr(clip, start_key, start)
-                else:
-                    setattr(clip, start_key, start)
-                    setattr(clip, end_key, end)
-            elif start is not None:
-                setattr(clip, start_key, start)
-            else:
-                setattr(clip, end_key, end)
+            self._write_clip_range(clip, start_key, start, end_key, end)
 
         state = {}
         for key in ("name", "looping", "loop_start", "loop_end", "start_marker",
@@ -3784,6 +3878,502 @@ class AbletonMCP(ControlSurface):
         self._song.redo()
         return {"can_undo": bool(self._song.can_undo),
                 "can_redo": bool(self._song.can_redo)}
+
+    # ── Changes that need several of Live's ticks ────────────────────────
+
+    def _ticking_operation(self, flow, restore):
+        """Run a change that has to wait for Live in between.
+
+        flow() is a generator: it yields _WAIT_FOR_TICK to wait and its result
+        at the end. If it raises, the generator restore() brings the old state
+        back the same way, and the error tells whether that worked.
+        """
+        state = {"steps": flow(), "error": None, "settled": False}
+
+        def step():
+            if state["error"] is None:
+                try:
+                    return next(state["steps"])
+                except Exception as error:
+                    state["error"], state["steps"] = error, restore()
+            details = {"rollback_complete": True}
+            try:
+                next(state["steps"])
+                return _WAIT_FOR_TICK
+            except StopIteration:
+                pass
+            except Exception as error:
+                details = {"rollback_complete": False, "rollback_error": str(error)}
+            state["settled"] = True
+            raise CommandFailure("mutation_failed", str(state["error"]), details)
+
+        def cleanup(failed):
+            # Cancelled or out of time: there are no more ticks to wait for.
+            if failed and not state["settled"]:
+                state["settled"] = True
+                for _ in restore():
+                    pass
+
+        return DeferredOperation(step, cleanup)
+
+    # ── Sidechain source and device routing ──────────────────────────────
+
+    def _routing_ports(self, device):
+        """[(port, owner, attribute prefix)] of everything Live lets us route.
+
+        That is the sidechain input of the Compressor and the audio and MIDI
+        ports of Max for Live devices. Other devices with a sidechain (Glue
+        Compressor, Multiband Dynamics, Gate, Auto Filter, ...) do not have it
+        in Live's API.
+        """
+        ports = []
+        if hasattr(device, "available_input_routing_types"):
+            ports.append(("sidechain", device, "input_routing_"))
+        for kind in ("audio_inputs", "audio_outputs", "midi_inputs", "midi_outputs"):
+            for i, io in enumerate(self._safe_attr(device, kind, list, [])):
+                ports.append(("%s:%d" % (kind, i), io, "routing_"))
+        return ports
+
+    @staticmethod
+    def _sidechain_switch(device):
+        return next((p for p in device.parameters if str(p.name) == "S/C On"), None)
+
+    def _device_routing_record(self, track, kind, index, device, path):
+        record = self._target_record(device, track_type=kind, track_index=index,
+                                     track_name=str(track.name), device_path=path,
+                                     class_name=str(device.class_name), ports=[])
+        for port, owner, prefix in self._routing_ports(device):
+            record["ports"].append({
+                "port": port,
+                "source": str(getattr(owner, prefix + "type").display_name),
+                "channel": str(getattr(owner, prefix + "channel").display_name),
+                "available_sources": [str(option.display_name) for option in
+                                      getattr(owner, "available_" + prefix + "types")],
+                "available_channels": [str(option.display_name) for option in
+                                       getattr(owner, "available_" + prefix + "channels")]})
+        switch = self._sidechain_switch(device)
+        if switch is not None:
+            record["sidechain_on"] = bool(switch.value)
+        if not record["ports"]:
+            record["note"] = ("Live's API has no routing for this device. If it has a sidechain, "
+                              "its source can only be chosen by hand.")
+        return record
+
+    def _get_device_routing(self, params):
+        track, kind, index = self._resolve_track(params)
+        _, device, path = self._resolve_device(params)
+        return self._device_routing_record(track, kind, index, device, path)
+
+    @staticmethod
+    def _same_routing(left, right):
+        # Live makes a new object on every read; compare what they stand for.
+        return same_live_object(left, right) or (
+            str(left.display_name) == str(right.display_name)
+            and same_live_object(getattr(left, "attached_object", None),
+                                 getattr(right, "attached_object", None)))
+
+    @staticmethod
+    def _routing_option(label, wanted, options):
+        """Find a routing option by its name, its track's name, or either one loosely."""
+        def loose(name):
+            # "3-DK Kick" or "A-Hall" in the list, "DK Kick" or "hall" in the request
+            head, dash, tail = str(name).strip().lower().partition("-")
+            return tail if dash and (head.isdigit() or len(head) == 1) else head + dash + tail
+
+        def track_name(option):
+            return str(getattr(getattr(option, "attached_object", None), "name", ""))
+
+        for matches in (
+                [o for o in options if str(o.display_name) == wanted],
+                [o for o in options if track_name(o) == wanted],
+                [o for o in options if loose(wanted) in (loose(o.display_name), loose(track_name(o)))]):
+            if len(matches) == 1:
+                return matches[0]
+            if matches:
+                raise ValueError("%s %s is ambiguous: %s%s" % (
+                    label, _short_repr(wanted), ", ".join(str(o.display_name) for o in matches[:20]),
+                    ". Use source_track_index." if label == "source" else ""))
+        raise ValueError("No %s %s. Available: %s" % (
+            label, _short_repr(wanted), ", ".join(str(o.display_name) for o in options[:60])))
+
+    def _set_device_routing(self, params):
+        track, kind, index = self._resolve_track(params)
+        _, device, path = self._resolve_device(params)
+        ports = self._routing_ports(device)
+        if not ports:
+            raise ValueError("Live's API has no routing for %s. It only offers the sidechain of the "
+                             "Compressor and the ports of Max for Live devices." % str(device.name))
+        wanted_port = params.get("port") or ports[0][0]
+        found = [entry for entry in ports if entry[0] == wanted_port]
+        if not found:
+            raise ValueError("port must be one of %s" % ", ".join(entry[0] for entry in ports))
+        _, owner, prefix = found[0]
+        type_attr, channel_attr = prefix + "type", prefix + "channel"
+        switch = self._sidechain_switch(device)
+
+        types = list(getattr(owner, "available_" + type_attr + "s"))
+        source, channel = params.get("source"), params.get("channel")
+        turn_on = params.get("sidechain_on")
+        new_type = None
+        if source is not None and (not isinstance(source, str) or not source.strip()
+                                   or params.get("source_track_index") is not None):
+            raise ValueError("Give either source, a name, or source_track_index")
+        if params.get("source_track_index") is not None:
+            wanted, _, _ = self._resolve_track({
+                "track_index": params["source_track_index"],
+                "track_type": params.get("source_track_type", "track")})
+            new_type = next((o for o in types if same_live_object(
+                getattr(o, "attached_object", None), wanted)), None)
+            if new_type is None:
+                raise ValueError("Live does not offer track %s as a source here" % _short_repr(str(wanted.name)))
+        elif source is not None:
+            new_type = self._routing_option("source", source, types)
+        if turn_on is not None:
+            check_bool("sidechain_on", turn_on)
+            if switch is None:
+                raise ValueError("%s has no sidechain switch" % str(device.name))
+        elif new_type is not None and switch is not None:
+            # A source does nothing without the switch, so choosing one turns it on
+            # and choosing "No Input" turns it off.
+            turn_on = str(getattr(new_type, "category", "")).split(".")[-1] != "none"
+        if new_type is None and channel is None and turn_on is None:
+            raise ValueError("Nothing to change: give source, channel or sidechain_on")
+        old_type, old_channel = getattr(owner, type_attr), getattr(owner, channel_attr)
+        old_switch = switch.value if switch is not None else None
+
+        def flow():
+            if new_type is not None:
+                setattr(owner, type_attr, new_type)
+                yield _WAIT_FOR_TICK  # the list of channels follows the source
+                if not self._same_routing(getattr(owner, type_attr), new_type):
+                    raise ValueError("Live did not take over the source")
+            new_channel = None
+            if channel is not None:
+                new_channel = self._routing_option(
+                    "channel", str(channel), list(getattr(owner, "available_" + channel_attr + "s")))
+                setattr(owner, channel_attr, new_channel)
+            if turn_on is not None:
+                switch.value = 1.0 if turn_on else 0.0
+            yield _WAIT_FOR_TICK
+            if new_channel is not None and not self._same_routing(getattr(owner, channel_attr), new_channel):
+                raise ValueError("Live did not take over the channel")
+            if turn_on is not None and bool(switch.value) != turn_on:
+                raise ValueError("Live did not switch the sidechain")
+            yield self._device_routing_record(track, kind, index, device, path)
+
+        def restore():
+            setattr(owner, type_attr, old_type)
+            yield _WAIT_FOR_TICK
+            setattr(owner, channel_attr, old_channel)
+            if switch is not None:
+                switch.value = old_switch
+            yield _WAIT_FOR_TICK
+            if not (self._same_routing(getattr(owner, type_attr), old_type)
+                    and self._same_routing(getattr(owner, channel_attr), old_channel)):
+                raise ValueError("The old source could not be restored")
+
+        return self._ticking_operation(flow, restore)
+
+    # ── Monitoring and track colors ──────────────────────────────────────
+
+    def _set_track_monitoring(self, params):
+        track, kind, index = self._resolve_track(params)
+        state = lookup_choice("monitoring", params.get("monitoring"), MONITORING_STATES)
+        try:
+            track.current_monitoring_state
+        except (AttributeError, RuntimeError):
+            raise ValueError("%s has no monitor switch; only audio and MIDI tracks have one"
+                             % _short_repr(str(track.name)))
+        names = dict((value, name) for name, value in MONITORING_STATES.items())
+        return self._transaction(
+            [(track, "current_monitoring_state", state)],
+            lambda: self._target_record(track, track_type=kind, track_index=index,
+                                        monitoring=names[int(track.current_monitoring_state)]))
+
+    @staticmethod
+    def _color_change(entry):
+        """(attribute, value) of a {color: 0xRRGGBB} or {color_index: 0..69} entry."""
+        if not isinstance(entry, dict) or ("color" in entry) == ("color_index" in entry):
+            raise ValueError("Give either color (RGB integer) or color_index")
+        if "color" in entry:
+            return "color", check_int("color", entry["color"], 0, 0xFFFFFF)
+        return "color_index", check_int("color_index", entry["color_index"], 0, 69)
+
+    def _set_track_color(self, params):
+        """Color the listed tracks, or every track whose name starts with a known prefix."""
+        plan, unmatched = [], []
+        if params.get("prefixes") is not None:
+            prefixes = params["prefixes"]
+            if not isinstance(prefixes, dict) or not prefixes:
+                raise ValueError("prefixes must map a name prefix to a color")
+            changes = dict((prefix.strip().upper(), self._color_change(entry))
+                           for prefix, entry in prefixes.items())
+            for kind, tracks in (("track", self._song.tracks), ("return", self._song.return_tracks)):
+                for index, track in enumerate(tracks):
+                    word = re.search(r"[^\W_]+", str(track.name))
+                    change = changes.get(word.group(0).upper()) if word else None
+                    if change:
+                        plan.append((track, kind, index, change))
+                    else:
+                        unmatched.append(str(track.name))
+        else:
+            entries = params.get("tracks")
+            if not isinstance(entries, list) or not entries:
+                raise ValueError("Give tracks, a list of {track_index, color or color_index}, or prefixes")
+            for entry in entries:
+                change = self._color_change(entry)
+                plan.append(self._resolve_track(entry) + (change,))
+        old_colors = [int(track.color) for track, _, _, _ in plan]
+
+        def report(**extra):
+            return dict(extra, unmatched=unmatched, tracks=[self._target_record(
+                track, track_type=kind, track_index=index, old_color="#%06X" % old,
+                color="#%06X" % int(track.color), color_index=self._safe_attr(track, "color_index", int))
+                for (track, kind, index, _), old in zip(plan, old_colors)])
+
+        if params.get("dry_run"):
+            return report(dry_run=True)
+
+        def flow():
+            for track, _, _, (attr, value) in plan:
+                setattr(track, attr, value)
+            # Live replaces an RGB value with the closest color of its palette.
+            yield _WAIT_FOR_TICK
+            yield report()
+
+        def restore():
+            for (track, _, _, _), old in zip(plan, old_colors):
+                track.color = old
+            yield _WAIT_FOR_TICK
+            if any(int(track.color) != old for (track, _, _, _), old in zip(plan, old_colors)):
+                raise ValueError("Some track colors could not be restored")
+
+        return self._ticking_operation(flow, restore)
+
+    # ── Warp markers ─────────────────────────────────────────────────────
+
+    def _warp_clip(self, params):
+        track, clip = self._v2_clip(params)
+        self._check_identity(clip, params.get("clip_id"))
+        if not getattr(clip, "is_audio_clip", False):
+            raise ValueError("Only audio clips have warp markers")
+        return track, clip
+
+    @staticmethod
+    def _read_warp_markers(clip):
+        return split_hidden_warp_marker(
+            [(float(m.sample_time), float(m.beat_time)) for m in clip.warp_markers])
+
+    def _clip_seconds(self, clip):
+        frames = self._safe_attr(clip, "sample_length", float)
+        rate = self._safe_attr(clip, "sample_rate", float)
+        return frames / rate if frames and rate and frames > 0 and rate > 0 else None
+
+    def _warp_record(self, params, track, clip):
+        warping = bool(clip.warping)
+        markers, tail = self._read_warp_markers(clip) if warping else ([], None)
+        tempos = [warp_tempo(*pair) for pair in zip(markers, markers[1:])] + [tail]
+        record = self._target_record(
+            clip, track_index=params.get("track_index"), track_name=str(track.name),
+            clip_index=params.get("clip_index"), clip_location=params.get("clip_location", "session"),
+            file_path=self._safe_attr(clip, "file_path", str), length_s=self._clip_seconds(clip),
+            warping=warping,
+            markers=[{"sample_time": sample, "beat_time": beat, "bpm": bpm}
+                     for (sample, beat), bpm in zip(markers, tempos)])
+        for key in ("warp_mode", "looping", "loop_start", "loop_end", "start_marker", "end_marker"):
+            record[key] = self._safe_attr(clip, key)
+        return record
+
+    def _get_warp_markers(self, params):
+        track, clip = self._warp_clip(params)
+        return dict(self._warp_record(params, track, clip), song_tempo=float(self._song.tempo))
+
+    @staticmethod
+    def _marker_pairs(label, raw):
+        if not isinstance(raw, list) or not raw:
+            raise ValueError("%s must be a list of {sample_time, beat_time}" % label)
+        pairs = []
+        for item in raw:
+            if not isinstance(item, dict):
+                raise ValueError("%s must be a list of {sample_time, beat_time}" % label)
+            pairs.append((check_number("sample_time", item.get("sample_time")),
+                          check_number("beat_time", item.get("beat_time"))))
+        return sorted(pairs)
+
+    def _wanted_warp_markers(self, clip, entry):
+        """The full marker list an entry of set_warp_markers asks for."""
+        if entry.get("markers") is not None:
+            wanted = self._marker_pairs("markers", entry["markers"])
+            if len(wanted) < 2:
+                raise ValueError("markers needs at least two entries: the tempo is what lies between them")
+        else:
+            wanted, _ = self._read_warp_markers(clip)
+
+            def take(beat):
+                beat = check_number("beat_time", beat)
+                marker = next((m for m in wanted if abs(m[1] - beat) <= SAME_WARP_MARKER[1]), None)
+                if marker is None:
+                    raise ValueError("No warp marker at beat %s" % beat)
+                wanted.remove(marker)
+                return marker
+
+            for beat in entry.get("remove") or []:
+                take(beat)
+            for move in entry.get("move") or []:
+                if not isinstance(move, dict):
+                    raise ValueError("move must be a list of {beat_time, to_beat_time}")
+                sample, _ = take(move.get("beat_time"))
+                wanted.append((sample, check_number("to_beat_time", move.get("to_beat_time"))))
+            if entry.get("add"):
+                wanted.extend(self._marker_pairs("add", entry["add"]))
+            wanted.sort()
+        check_warp_markers(wanted, self._clip_seconds(clip))
+        return wanted
+
+    def _warp_ticks(self, targets):
+        """Generator: bring each (clip, wanted markers) there, one round of edits per tick."""
+        for _ in range(MAX_WARP_ROUNDS):
+            busy = False
+            for clip, wanted in targets:
+                for action, marker in next_warp_edits(self._read_warp_markers(clip)[0], wanted):
+                    busy = True
+                    if action == "remove":
+                        clip.remove_warp_marker(marker[1])
+                    elif action == "move":
+                        clip.move_warp_marker(marker[1], marker[2])
+                    else:
+                        import Live
+                        clip.add_warp_marker(Live.Clip.WarpMarker(
+                            sample_time=marker[0], beat_time=marker[1]))
+            if not busy:
+                return
+            yield _WAIT_FOR_TICK
+        raise ValueError("Live did not take over the warp markers")
+
+    def _set_warp_markers(self, params):
+        entries = params.get("clips")
+        if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_WARP_CLIPS:
+            raise ValueError("clips must be a list of 1 to %d clips" % MAX_WARP_CLIPS)
+        range_keys = ("loop_start", "loop_end", "start_marker", "end_marker")
+        jobs = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError("clips must be a list of objects")
+            track, clip = self._warp_clip(entry)
+            if any(same_live_object(clip, job["clip"]) for job in jobs):
+                raise ValueError("The same clip is listed twice")
+            edits = [key for key in ("add", "remove", "move") if entry.get(key)]
+            if (entry.get("markers") is not None) == bool(edits):
+                raise ValueError("Give every clip either markers or add/remove/move")
+            warping = bool(clip.warping)
+            if edits and not warping:
+                raise ValueError("The clip is not warped, so it has no markers to edit; give markers")
+            new_range = entry.get("range") or {}
+            if not isinstance(new_range, dict) or set(new_range) - set(range_keys):
+                raise ValueError("range takes %s" % ", ".join(range_keys))
+            old_markers, old_tail = self._read_warp_markers(clip) if warping else (None, None)
+            jobs.append({
+                "entry": entry, "track": track, "clip": clip, "warping": warping,
+                "wanted": self._wanted_warp_markers(clip, entry),
+                "range": dict((key, check_number(key, value)) for key, value in new_range.items()),
+                "old_markers": old_markers, "old_tail": old_tail,
+                "old_range": dict((key, float(getattr(clip, key))) for key in range_keys)})
+
+        def write_range(clip, values):
+            for start_key, end_key in (range_keys[:2], range_keys[2:]):
+                self._write_clip_range(clip, start_key, values.get(start_key), end_key, values.get(end_key))
+
+        def switch_warping(on):
+            """Generator: for the clips that came unwarped; Live takes a moment."""
+            clips = [job["clip"] for job in jobs if not job["warping"]]
+            for clip in clips:
+                clip.warping = on
+            for _ in range(MAX_WARP_ROUNDS):
+                if all(bool(clip.warping) == on for clip in clips):
+                    return
+                yield _WAIT_FOR_TICK
+            raise ValueError("Live did not switch warping %s" % ("on" if on else "off"))
+
+        def flow():
+            for wait in switch_warping(True):
+                yield wait
+            for wait in self._warp_ticks([(job["clip"], job["wanted"]) for job in jobs]):
+                yield wait
+            # The markers are what counts. If Live refuses part of the range,
+            # say so instead of taking everything back.
+            warnings = []
+            for job in jobs:
+                try:
+                    write_range(job["clip"], job["range"])
+                except Exception as error:
+                    warnings.append("%s: %s" % (str(job["track"].name), error))
+            yield _WAIT_FOR_TICK
+            records = []
+            for job in jobs:
+                record = self._warp_record(job["entry"], job["track"], job["clip"])
+                records.append(record)
+                for key, value in sorted(job["range"].items()):
+                    if record[key] is None or abs(record[key] - value) > 0.01:
+                        warnings.append("%s: %s is %s, not %s" % (record["track_name"], key, record[key], value))
+            yield {"clips": records, "warnings": warnings}
+
+        def restore():
+            for wait in self._warp_ticks([(job["clip"], job["old_markers"]) for job in jobs if job["warping"]]):
+                yield wait
+            for wait in switch_warping(False):
+                yield wait
+            for job in jobs:
+                write_range(job["clip"], job["old_range"])
+            for job in jobs:
+                tail = self._read_warp_markers(job["clip"])[1] if job["old_tail"] else None
+                if tail and abs(tail - job["old_tail"]) > 0.01:
+                    raise ValueError("The tempo after the last warp marker is %.2f, not %.2f BPM"
+                                     % (tail, job["old_tail"]))
+
+        return self._ticking_operation(flow, restore)
+
+    # ── Grooves ──────────────────────────────────────────────────────────
+
+    def _get_groove_pool(self, params):
+        grooves = []
+        for i, groove in enumerate(self._song.groove_pool.grooves):
+            base = self._safe_attr(groove, "base", int)
+            record = {"groove_index": i, "name": str(groove.name),
+                      "base": GROOVE_BASES[base] if base in range(len(GROOVE_BASES)) else None}
+            for key in ("timing_amount", "velocity_amount", "random_amount", "quantization_amount"):
+                record[key] = self._safe_attr(groove, key, float)
+            grooves.append(record)
+        return {"grooves": grooves, "groove_amount": self._safe_attr(self._song, "groove_amount", float)}
+
+    def _set_clip_groove(self, params):
+        grooves = list(self._song.groove_pool.grooves)
+        wanted = params.get("groove")
+        if not grooves:
+            raise ValueError("The Groove Pool is empty. Live's API cannot fill it: extract a groove "
+                             "from a clip or drag one in by hand first")
+        if isinstance(wanted, int) and not isinstance(wanted, bool):
+            groove = grooves[strict_index(wanted, "groove", len(grooves))]
+        else:
+            named = ([g for g in grooves if str(g.name) == wanted]
+                     or [g for g in grooves if str(g.name).lower() == str(wanted).strip().lower()])
+            if len(named) != 1:
+                raise ValueError("%s groove named %s; use its groove_index. Pool: %s" % (
+                    "More than one" if named else "No", _short_repr(wanted),
+                    ", ".join("%d = %s" % (i, g.name) for i, g in enumerate(grooves[:40]))))
+            groove = named[0]
+        entries = params.get("clips")
+        if not isinstance(entries, list) or not entries or not all(isinstance(e, dict) for e in entries):
+            raise ValueError("clips must be a list of {track_index, clip_index, clip_location}")
+        clips = [(entry,) + self._v2_clip(entry) for entry in entries]
+
+        def report():
+            return {"groove": str(groove.name),
+                    "groove_amount": self._safe_attr(self._song, "groove_amount", float),
+                    "clips": [self._target_record(
+                        clip, track_index=entry["track_index"], track_name=str(track.name),
+                        clip_index=entry["clip_index"], clip_location=entry.get("clip_location", "session"))
+                        for entry, track, clip in clips]}
+        return self._transaction([(clip, "groove", groove) for _, _, clip in clips], report)
 
     # ── Browser implementations ───────────────────────────────────────────────
 
